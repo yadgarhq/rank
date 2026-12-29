@@ -73,8 +73,11 @@ cache:
   # The largest payload written, in bytes (64 to 1,048,576). A score is five
   # bytes; 256 is the cache plan's budget row for `rank`.
   maxEntryBytes: 256
-  # The most one read or write may take, in milliseconds (1 to 1,000). The
-  # read also stops at the caller's deadline, whichever comes first.
+  # The most one read or write may take, in milliseconds (1 to 400). The read
+  # also stops at the caller's deadline, whichever comes first. The schema caps
+  # it at 400, below the library's 1,000: a call with no deadline reads the
+  # cache before it asks for a permit, and a stalled read must still leave its
+  # #1392 refusal (no permit free) inside 500 ms.
   timeoutMs: 25
 
 # THE VALKEY HOP, read only while `cache.enabled` is true. The same shape and

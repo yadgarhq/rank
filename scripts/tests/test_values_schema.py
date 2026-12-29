@@ -191,7 +191,9 @@ REQUIRED_BOUNDED_INTEGER = {
     # `ttlSeconds` ships R0's proposal (`test_k3_cache_chart.py`).
     "cache.ttlSeconds": (1, 2592000),
     "cache.maxEntryBytes": (64, 1048576),
-    "cache.timeoutMs": (1, 1000),
+    # 400, not the library's 1000: a stalled read must leave a no-deadline
+    # call's #1392 refusal inside 500 ms (`test_k3_cache_chart.py`).
+    "cache.timeoutMs": (1, 400),
 }
 
 

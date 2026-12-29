@@ -34,6 +34,17 @@ R0_RANK_TTL_SECONDS = 3600
 CACHE = {"enabled": True, "ttlSeconds": 7201, "maxEntryBytes": 333, "timeoutMs": 41}
 
 
+def test_the_cache_timeout_is_capped_at_400_ms(tmp_path):
+    """A call with no deadline reads the cache before it asks for a permit, so a
+    stalled read costs up to `timeoutMs` before its #1392 refusal. 400 keeps that
+    refusal inside 500 ms; 401 is refused, though the library would take 1000."""
+    ok = template(tmp_path, {"cache": {"timeoutMs": 400}})
+    assert ok.returncode == 0, ok.stderr
+    refused = template(tmp_path, {"cache": {"timeoutMs": 401}})
+    assert refused.returncode != 0, "timeoutMs=401 rendered"
+    assert "timeoutMs" in refused.stderr, refused.stderr
+
+
 def helm(*arguments: str) -> subprocess.CompletedProcess[str]:
     binary = shutil.which("helm")
     # NOT A SKIP (ADR-0650): a pass reported without helm is a pass nobody earned.

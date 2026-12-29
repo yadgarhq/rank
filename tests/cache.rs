@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use redis::AsyncCommands;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tonic::Request;
+use tonic::{Code, Request};
 
 use support::tiny::{self, families, D1, Q};
 use support::{BERT, MODERNBERT};
@@ -437,6 +437,11 @@ struct Relay {
     addr: SocketAddr,
     stalled: Arc<AtomicBool>,
     mgets: Arc<AtomicUsize>,
+    /// Armed: from the first `SET` the client sends on, every reply is
+    /// swallowed. Reads before it (the `MGET`) are answered as usual.
+    writes_armed: Arc<AtomicBool>,
+    /// A `SET` was seen while armed.
+    write_seen: Arc<AtomicBool>,
 }
 
 impl Relay {
@@ -445,18 +450,37 @@ impl Relay {
         let addr = listener.local_addr().expect("addr");
         let stalled = Arc::new(AtomicBool::new(false));
         let mgets = Arc::new(AtomicUsize::new(0));
-        let (s, m) = (Arc::clone(&stalled), Arc::clone(&mgets));
+        let writes_armed = Arc::new(AtomicBool::new(false));
+        let write_seen = Arc::new(AtomicBool::new(false));
+        let flags = Flags {
+            stalled: Arc::clone(&stalled),
+            mgets: Arc::clone(&mgets),
+            writes_armed: Arc::clone(&writes_armed),
+            write_seen: Arc::clone(&write_seen),
+        };
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 let upstream = TcpStream::connect(valkey()).await.expect("upstream");
-                tokio::spawn(relay(client, upstream, Arc::clone(&s), Arc::clone(&m)));
+                tokio::spawn(relay(client, upstream, flags.clone()));
             }
         });
         Self {
             addr,
             stalled,
             mgets,
+            writes_armed,
+            write_seen,
         }
+    }
+
+    /// From the next `SET` on, swallow every reply: a write that never
+    /// completes, behind a read that does.
+    fn swallow_writes(&self) {
+        self.writes_armed.store(true, Ordering::SeqCst);
+    }
+
+    fn write_seen(&self) -> bool {
+        self.write_seen.load(Ordering::SeqCst)
     }
 
     fn stall(&self) {
@@ -468,20 +492,37 @@ impl Relay {
     }
 }
 
-async fn relay(
-    client: TcpStream,
-    upstream: TcpStream,
+#[derive(Clone)]
+struct Flags {
     stalled: Arc<AtomicBool>,
     mgets: Arc<AtomicUsize>,
-) {
+    writes_armed: Arc<AtomicBool>,
+    write_seen: Arc<AtomicBool>,
+}
+
+async fn relay(client: TcpStream, upstream: TcpStream, flags: Flags) {
     let (mut client_read, mut client_write) = client.into_split();
     let (mut up_read, mut up_write) = upstream.into_split();
+    let Flags {
+        stalled,
+        mgets,
+        writes_armed,
+        write_seen,
+    } = flags;
+    let swallowing = Arc::clone(&stalled);
     let up = async move {
         let mut buf = vec![0u8; 16 * 1024];
         while let Ok(n @ 1..) = client_read.read(&mut buf).await {
             let chunk = &buf[..n];
             let found = chunk.windows(4).filter(|w| w == b"MGET").count();
             mgets.fetch_add(found, Ordering::SeqCst);
+            // `$3\r\nSET\r\n`: the command name, never a substring of a key.
+            if writes_armed.load(Ordering::SeqCst) && chunk.windows(7).any(|w| w == b"\r\nSET\r\n")
+            {
+                write_seen.store(true, Ordering::SeqCst);
+                // Before the SET goes on: its reply must not get through.
+                swallowing.store(true, Ordering::SeqCst);
+            }
             if up_write.write_all(chunk).await.is_err() {
                 break;
             }
@@ -545,6 +586,125 @@ async fn a_call_with_no_deadline_is_bounded_by_the_cache_timeout_when_valkey_sta
         1,
         "the cut read stopped: nothing retried it"
     );
+}
+
+/// A REQUEST WHOSE EVERY PAIR IS CACHED ASKS FOR NO PERMIT (F1). With the one
+/// permit held, a call with no deadline whose pairs are all seeded answers OK
+/// with the seeded scores; the same call with one pair missing still answers
+/// DEADLINE_EXCEEDED at once, within 500 ms (#1392).
+#[tokio::test]
+async fn every_pair_cached_needs_no_permit_and_one_miss_is_refused_at_once() {
+    let rank = tiny::cached(BERT, Family::Bert, 2, 1, 8, live(1_000).await);
+    let documents = fresh_documents(3);
+    let mut seeded = HashMap::new();
+    for (i, (id, text)) in documents.iter().enumerate() {
+        let score = 100.0 + i as f32;
+        seed(
+            &plan_key(&rank.info().digest, Q, text),
+            payload(score, false),
+        )
+        .await;
+        seeded.insert(id.clone(), f64::from(score));
+    }
+    let _held = rank.pool().acquire(None).await.expect("the one permit");
+
+    let answer = tokio::time::timeout(Duration::from_secs(5), call(&rank, request(Q, &documents)))
+        .await
+        .expect("an all-cached call does not wait for the held permit");
+    let served: HashMap<String, f64> = answer
+        .ranked
+        .iter()
+        .map(|r| (r.id.clone(), r.score))
+        .collect();
+    assert_eq!(served, seeded, "every pair served from the cache");
+
+    let mut with_miss = documents.clone();
+    with_miss.push((
+        "miss".to_owned(),
+        format!("{} a pair nobody cached", nonce()),
+    ));
+    let started = Instant::now();
+    let status = tokio::time::timeout(
+        Duration::from_secs(5),
+        rank.rerank(Request::new(request(Q, &with_miss))),
+    )
+    .await
+    .expect("a call with a miss answers")
+    .expect_err("no permit is free and the call has no deadline");
+    assert_eq!(status.code(), Code::DeadlineExceeded, "{status:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}: refused at once (#1392)",
+        started.elapsed()
+    );
+}
+
+/// THE WRITE STAYS OFF THE ANSWER PATH (F2). The relay answers the read and
+/// swallows every reply from the first `SET` on, so a write never completes
+/// within the 1,000 ms timeout. The call answers well inside it, and the write
+/// WAS sent (the case measured the path it claims to).
+#[tokio::test]
+async fn the_answer_does_not_wait_for_the_write() {
+    let relay = Relay::start().await;
+    let cache = cache_to(&relay.addr.to_string(), 1_000);
+    tokio::time::timeout(Duration::from_secs(10), cache.ready())
+        .await
+        .expect("the cache connects through the relay");
+    let documents = fresh_documents(4);
+    let reference = call(
+        &tiny::rank(BERT, Family::Bert, 2, 1, 8),
+        request(Q, &documents),
+    )
+    .await;
+    let rank = tiny::cached(BERT, Family::Bert, 2, 1, 8, cache);
+
+    relay.swallow_writes();
+    let started = Instant::now();
+    let answer = call(&rank, request(Q, &documents)).await;
+    let took = started.elapsed();
+
+    assert_eq!(bits(&answer), bits(&reference), "every pair was computed");
+    assert!(
+        took < Duration::from_millis(500),
+        "{took:?}: the answer waited on a write that never completes"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !relay.write_seen() {
+        assert!(Instant::now() < deadline, "rank never sent the write");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// THE CALLER'S DEADLINE BOUNDS THE READ (F3). With Valkey stalled, a 1,000 ms
+/// cache timeout and a 200 ms `grpc-timeout`, the call answers in under 500 ms:
+/// the read stopped at the deadline, not at the timeout.
+#[tokio::test]
+async fn the_callers_deadline_bounds_the_cache_read() {
+    let relay = Relay::start().await;
+    let cache = cache_to(&relay.addr.to_string(), 1_000);
+    tokio::time::timeout(Duration::from_secs(10), cache.ready())
+        .await
+        .expect("the cache connects through the relay");
+    let rank = tiny::cached(BERT, Family::Bert, 2, 1, 8, cache);
+    let documents = fresh_documents(2);
+
+    relay.stall();
+    let mut req = Request::new(request(Q, &documents));
+    req.metadata_mut()
+        .insert("grpc-timeout", "200m".parse().expect("metadata"));
+    let started = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(10), rank.rerank(req))
+        .await
+        .expect("the call answers");
+    let took = started.elapsed();
+
+    assert!(
+        took < Duration::from_millis(500),
+        "{took:?}: the read ran past the 200 ms deadline"
+    );
+    if let Err(status) = result {
+        assert_eq!(status.code(), Code::DeadlineExceeded, "{status:?}");
+    }
 }
 
 /// The criterion: the cache is the D19 library's, and no Valkey client code
