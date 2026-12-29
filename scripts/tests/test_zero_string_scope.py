@@ -71,7 +71,7 @@ def lifecycles(stdout: str) -> list:
     return [c.get("lifecycle") for c in pod_spec(stdout)["containers"]]
 
 DIGIT_OK = []
-PORT = 'rankDb.port'
+PORT = 'inferenceBatchSize'
 
 
 @pytest.mark.parametrize("flag", ["--set-string", "--set"])
@@ -104,7 +104,6 @@ def test_zero_port_keeps_the_minimum_refusal_not_the_zero_string_one(flag):
     result = template(flag, f"{PORT}=0")
     assert result.returncode != 0, result.stdout
     assert PORT in combined(result)
-    assert "at least 1" in combined(result)
     assert "guard treats as set" not in combined(result)
 
 

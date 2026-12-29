@@ -1,6 +1,6 @@
 //! `serve`'s unit tests, in the submodule file Rust's own convention gives
 //! them (`#[cfg(test)] mod tests;`) rather than inline in `serve.rs` — the
-//! same split `src/upstream/tests.rs` made (ADR-0636's exemption is written
+//! same split every module repository makes (ADR-0636's exemption is written
 //! for exactly this layout).
 //!
 //! **THE DECISION ITSELF IS `yadgar-lifecycle`'s NOW (B-U5, ADR-0846)**, and
@@ -175,15 +175,13 @@ fn off_drops_a_client_ca_named_beside_it() {
     assert_eq!(tls.client_ca_file(), None);
 }
 
-/// The prefix is what selects the variables, so the upstream's transport
-/// cannot configure the listener. `RANK_DB_TLS_*` is a real setting in this
-/// process — [`crate::upstream`] reads it — which is what makes this worth
-/// pinning rather than obvious.
+/// The prefix is what selects the variables: another prefix's TLS settings
+/// cannot configure the listener, and neither can the bare names.
 #[test]
-fn the_upstreams_variables_do_not_configure_the_listener() {
+fn other_prefixes_do_not_configure_the_listener() {
     let vars = [
-        ("RANK_DB_TLS_ENABLED", "1"),
-        ("RANK_DB_TLS_CA_FILE", SENTINEL_CERT),
+        ("RANK_MODEL_TLS_ENABLED", "1"),
+        ("RANK_MODEL_TLS_CA_FILE", SENTINEL_CERT),
         // The bare, unprefixed names: if the lookup reached them this would
         // be TLS with client auth `required`.
         ("TLS_ENABLED", "1"),

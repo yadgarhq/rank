@@ -37,7 +37,6 @@ use yadgar_rank::rotate::{
     self, Configuration, Presented, CERTIFICATE_NOT_AFTER, WATCHED_FILES_UNREADABLE,
 };
 use yadgar_rank::serve::{self, ServerTls};
-use yadgar_rank::upstream::{self, UpstreamTls};
 
 /// The leaf's expiry, and the issuing authority's — DELIBERATELY DIFFERENT and
 /// deliberately a decade apart. cert-manager writes the leaf first and the chain
@@ -45,19 +44,13 @@ use yadgar_rank::upstream::{self, UpstreamTls};
 /// would report an expiry ten years out.
 const LEAF_NOT_AFTER: i64 = 1_813_017_600; // 2027-06-15T00:00:00Z
 
-/// The CLIENT leaf's expiry — a year past the serving leaf's, and deliberately
-/// so. Both are exported under one metric name, separated only by the `kind`
-/// label, so an implementation that gauged the wrong one would land on a
-/// plausible number. A distinct date turns that into a failing equality.
-const CLIENT_NOT_AFTER: i64 = 1_844_640_000; // 2028-06-15T00:00:00Z
-
 /// One generation of the mount: the file names the chart writes, and their
 /// contents.
 type Generation = Vec<(String, String)>;
 
-/// A serving certificate and its key, the CA bundle `rank-db` is verified
-/// against, and the client identity this service presents on that hop — a whole
-/// mount's worth of files.
+/// A serving certificate and its key, and the CA bundle that issued it — a
+/// whole mount's worth of files. `rank` calls no other module, so it presents
+/// no client identity and holds no upstream bundle.
 ///
 /// `tls.pem` holds the leaf FOLLOWED BY the authority that issued it, which is
 /// the shape cert-manager writes.
@@ -79,28 +72,10 @@ fn generation(san: &str) -> Generation {
     params.distinguished_name.push(DnType::CommonName, san);
     let leaf = params.signed_by(&key, &ca).unwrap();
 
-    // THE CLIENT LEAF, and it is a DIFFERENT certificate issued for a DIFFERENT
-    // purpose (ADR-0516). `ClientAuth` rather than `ServerAuth`, because a peer
-    // verifying a client chain refuses a leaf naming the wrong one even though
-    // it trusts the issuer perfectly well.
-    let client_key = KeyPair::generate().unwrap();
-    let mut client_params = CertificateParams::new(vec![format!("{san}-caller")]).unwrap();
-    client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    client_params.not_after = date_time_ymd(2028, 6, 15);
-    client_params
-        .distinguished_name
-        .push(DnType::CommonName, format!("{san}-caller"));
-    let client_leaf = client_params.signed_by(&client_key, &ca).unwrap();
-
     vec![
         ("tls.pem".to_string(), format!("{}{}", leaf.pem(), ca.pem())),
         ("tls-key.pem".to_string(), key.serialize_pem()),
         ("ca.pem".to_string(), ca.pem()),
-        (
-            "client.pem".to_string(),
-            format!("{}{}", client_leaf.pem(), ca.pem()),
-        ),
-        ("client-key.pem".to_string(), client_key.serialize_pem()),
     ]
 }
 
@@ -278,7 +253,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
     for mode in ["optional", "required"] {
         let listener = listener_with(&mount, mode, Some("ca.pem"));
         assert_eq!(
-            rotate::watch_set(Some(&listener), None, &config).watched(),
+            rotate::watch_set(Some(&listener), &config).watched(),
             vec![
                 mount.path("tls.pem").as_path(),
                 mount.path("tls-key.pem").as_path(),
@@ -291,7 +266,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
 
     let off = listener_with(&mount, "off", Some("ca.pem"));
     assert_eq!(
-        rotate::watch_set(Some(&off), None, &config).watched(),
+        rotate::watch_set(Some(&off), &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -301,35 +276,11 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
     );
 }
 
-/// How `rank-db` is verified, and who this service says it is on that hop.
-fn upstream_tls(mount: &Mount) -> UpstreamTls {
-    let vars = [
-        ("RANK_DB_TLS_ENABLED".to_string(), "1".to_string()),
-        (
-            "RANK_DB_TLS_CA_FILE".to_string(),
-            mount.path("ca.pem").display().to_string(),
-        ),
-        (
-            "RANK_DB_TLS_CLIENT_CERT_FILE".to_string(),
-            mount.path("client.pem").display().to_string(),
-        ),
-        (
-            "RANK_DB_TLS_CLIENT_KEY_FILE".to_string(),
-            mount.path("client-key.pem").display().to_string(),
-        ),
-    ];
-    UpstreamTls::from_lookup(upstream::RANK_DB, move |k| {
-        vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
-    })
-    .expect("a complete configuration")
-    .expect("the flag is set")
-}
-
 /// EVERY FILE THE CONFIGURATION NAMED IS IN THE WATCH SET, IN ORDER, AND NOTHING
 /// ELSE.
 ///
-/// This is the assertion the whole lift was for. Delete `&listener`, `&upstream`
-/// or `config` from the list in `rotate::watch_set` and this case goes red;
+/// This is the assertion the whole lift was for. Delete `&listener` or
+/// `config` from the list in `rotate::watch_set` and this case goes red;
 /// before the lift the equivalent edit in `main.rs` was a mutant nothing killed.
 ///
 /// **THE MOUNTED CONFIGURATION DOCUMENT IS LAST**, which is what `watch_set`'s
@@ -340,49 +291,33 @@ fn the_watch_set_holds_every_file_this_deployment_configured() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
-        rotate::watch_set(
-            Some(&listener_tls(&mount)),
-            Some(&upstream_tls(&mount)),
-            &config
-        )
-        .watched(),
+        rotate::watch_set(Some(&listener_tls(&mount)), &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
-            mount.path("ca.pem").as_path(),
-            mount.path("client.pem").as_path(),
-            mount.path("client-key.pem").as_path(),
             config.path(),
         ],
-        "a fully configured `rank` reads six files at boot: the listener's leaf and its \
-         key, the bundle `rank-db` is verified against, the client identity presented on \
-         that hop (ADR-0516), and the mounted configuration document every service now \
-         watches (step 2a)"
+        "a fully configured `rank` watches three files: the listener's leaf and its key, \
+         and the mounted configuration document every service now watches (step 2a). The \
+         model files are read at boot and not watched: they arrive by digest on an \
+         immutable volume (`src/model/files.rs`, ADR-0523-UNWATCHED)"
     );
 }
 
 /// THE CERTIFICATE IS FIRST, because it is the one the gauge and the
-/// fingerprints speak for — and the CLIENT leaf is a different one.
-///
-/// Two distinct expiry dates rather than one: an implementation that reported
-/// the serving leaf under both `kind` labels would land on a plausible number
-/// and pass an assertion that only checked one.
+/// fingerprints speak for — and this service presents no client leaf.
 #[test]
 fn each_certificate_is_reported_as_the_one_it_is() {
     let mount = Mount::new(&generation("rank"));
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
-    let inputs = rotate::watch_set(
-        Some(&listener_tls(&mount)),
-        Some(&upstream_tls(&mount)),
-        &config,
-    );
+    let inputs = rotate::watch_set(Some(&listener_tls(&mount)), &config);
 
     assert_eq!(
         inputs.watched().first(),
         Some(&mount.path("tls.pem").as_path())
     );
     assert_eq!(inputs.not_after(Presented::Serving), Some(LEAF_NOT_AFTER));
-    assert_eq!(inputs.not_after(Presented::Client), Some(CLIENT_NOT_AFTER));
+    assert_eq!(inputs.not_after(Presented::Client), None);
 }
 
 /// EACH HALF CONTRIBUTES ON ITS OWN, AND THE MOUNTED DOCUMENT IS THE ONE MEMBER
@@ -400,14 +335,14 @@ fn each_configured_half_contributes_on_its_own() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
-        rotate::watch_set(None, None, &config).watched(),
+        rotate::watch_set(None, &config).watched(),
         vec![config.path()],
         "with neither TLS setting configured, the mounted configuration document is the \
          only thing watched — it is unconditional, unlike the TLS material either side of it"
     );
 
     assert_eq!(
-        rotate::watch_set(Some(&listener_tls(&mount)), None, &config).watched(),
+        rotate::watch_set(Some(&listener_tls(&mount)), &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -415,39 +350,6 @@ fn each_configured_half_contributes_on_its_own() {
         ],
         "a listener reads its certificate and the key belonging to it, plus the mounted \
          document"
-    );
-
-    // TLS ON, NO CLIENT IDENTITY — the state a cut-over passes through, and the
-    // one shipped as the default. The CA bundle is watched; nothing else is.
-    let vars = [
-        ("RANK_DB_TLS_ENABLED".to_string(), "1".to_string()),
-        (
-            "RANK_DB_TLS_CA_FILE".to_string(),
-            mount.path("ca.pem").display().to_string(),
-        ),
-    ];
-    let server_only = UpstreamTls::from_lookup(upstream::RANK_DB, move |k| {
-        vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
-    })
-    .expect("a complete configuration")
-    .expect("the flag is set");
-    assert_eq!(
-        rotate::watch_set(None, Some(&server_only), &config).watched(),
-        vec![mount.path("ca.pem").as_path(), config.path()],
-        "an encrypted hop with no identity watches the bundle, the mounted document, and \
-         nothing else"
-    );
-
-    assert_eq!(
-        rotate::watch_set(None, Some(&upstream_tls(&mount)), &config).watched(),
-        vec![
-            mount.path("ca.pem").as_path(),
-            mount.path("client.pem").as_path(),
-            mount.path("client-key.pem").as_path(),
-            config.path(),
-        ],
-        "the client certificate and its key both join the set, and the mounted document \
-         after them"
     );
 }
 
@@ -466,12 +368,7 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
     let recorder = DebuggingRecorder::new();
     let snapshotter: Snapshotter = recorder.snapshotter();
     metrics::with_local_recorder(&recorder, || {
-        rotate::watch_set(
-            Some(&listener_tls(&mount)),
-            Some(&upstream_tls(&mount)),
-            &config,
-        )
-        .export_not_after()
+        rotate::watch_set(Some(&listener_tls(&mount)), &config).export_not_after()
     });
 
     let emitted = snapshotter.snapshot().into_vec();
@@ -480,7 +377,7 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
     // would pass vacuously against an empty snapshot.
     assert_eq!(
         emitted.len(),
-        2,
+        1,
         "one gauge per certificate this process loaded, and nothing else — check \
          for a duplicate `metrics` crate"
     );
@@ -505,24 +402,14 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
 
     assert_eq!(
         seen,
-        vec![
-            (
-                vec![
-                    ("service".to_string(), "rank".to_string()),
-                    ("kind".to_string(), "client".to_string()),
-                ],
-                CLIENT_NOT_AFTER as f64
-            ),
-            (
-                vec![
-                    ("service".to_string(), "rank".to_string()),
-                    ("kind".to_string(), "serving".to_string()),
-                ],
-                LEAF_NOT_AFTER as f64
-            ),
-        ],
-        "each gauge carries the expiry of the leaf it names, and the two are not \
-         interchangeable: an expired CLIENT leaf STOPS this hop (ADR-0516)"
+        vec![(
+            vec![
+                ("service".to_string(), "rank".to_string()),
+                ("kind".to_string(), "serving".to_string()),
+            ],
+            LEAF_NOT_AFTER as f64
+        )],
+        "the gauge carries the expiry of the serving leaf"
     );
 }
 
@@ -536,9 +423,8 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
 /// wrong. A gauge appearing only on the bad day cannot be told apart from an
 /// exporter that is not running.
 ///
-/// **THE FILE REMOVED HERE IS THE CLIENT KEY.** It carries no expiry of its
-/// own, so the case above cannot speak for it at all — and it is half of the
-/// identity whose loss stops this service reaching `rank-db` (ADR-0516).
+/// **THE FILE REMOVED HERE IS THE SERVING KEY.** It carries no expiry of its
+/// own, so the case above cannot speak for it at all.
 ///
 /// **NOTHING IS REGISTERED FOR IT AT THE SERVICE END, and this is the check that
 /// says so rather than an assumption.** `yadgar_telemetry::metrics::install_prometheus`
@@ -552,15 +438,11 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
 fn the_unreadable_gauge_carries_this_service_and_is_published_at_zero_too() {
     let mount = Mount::new(&generation("rank"));
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
-    let inputs = rotate::watch_set(
-        Some(&listener_tls(&mount)),
-        Some(&upstream_tls(&mount)),
-        &config,
-    );
+    let inputs = rotate::watch_set(Some(&listener_tls(&mount)), &config);
 
     let recorder = DebuggingRecorder::new();
     let snapshotter: Snapshotter = recorder.snapshotter();
-    let gone = mount.path("client-key.pem");
+    let gone = mount.path("tls-key.pem");
 
     let (nothing_wrong, at_zero, one_gone, at_one) =
         metrics::with_local_recorder(&recorder, || {
@@ -574,12 +456,12 @@ fn the_unreadable_gauge_carries_this_service_and_is_published_at_zero_too() {
 
     assert!(
         nothing_wrong.is_empty(),
-        "every one of the five files this mount names is readable: {nothing_wrong:?}"
+        "every file the watch set names is readable: {nothing_wrong:?}"
     );
     assert_eq!(
         one_gone,
         vec![gone.display().to_string()],
-        "the client key was removed, so it is the one unreadable file and the four \
+        "the serving key was removed, so it is the one unreadable file and the two \
          beside it are not"
     );
 
@@ -668,5 +550,78 @@ fn the_chart_mounts_the_shared_configmap_where_this_binary_looks_for_it() {
          this chart's deployment.yaml names {shared_dir} as its mountPath — a pod would exit \
          at boot naming a path this chart never mounts",
         mounted.path().display()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// THE DEPENDENCY GRAPH LINKS NO C OR C++ INFERENCE OR TOKENIZER RUNTIME (D4,
+// D63, F6, ADR-1654), AND NO STORE.
+//
+// `cargo tree` runs against the musl target the image builds for, as well as
+// the host: a dependency gated on a target would be invisible to a host-only
+// graph. `--locked`, so the graph is the one `Cargo.lock` pins and not one
+// cargo resolved for this run.
+// ---------------------------------------------------------------------------
+
+/// `cargo tree` with `args`, for every target, exit status and stdout.
+fn cargo_tree(args: &[&str]) -> (bool, String) {
+    let cargo = std::env::var("CARGO").expect("cargo test sets CARGO");
+    let out = std::process::Command::new(cargo)
+        .args(["tree", "--locked", "--target", "all", "--manifest-path"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .args(args)
+        .output()
+        .expect("cargo tree could not be started");
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+#[test]
+fn the_crate_links_no_store_and_no_native_inference_or_tokenizer_runtime() {
+    // Every edge kind cargo tree shows by default: normal, build and dev.
+    let (ok, tree) = cargo_tree(&["--prefix", "none"]);
+    assert!(ok, "cargo tree failed: {tree}");
+    let crates: HashSet<&str> = tree
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert!(
+        crates.contains("candle-core") && crates.contains("tokenizers"),
+        "a graph without the inference crates would pass every check below: {crates:?}"
+    );
+    for forbidden in [
+        "sqlx",
+        "yadgar-store",
+        "ort",
+        "ort-sys",
+        "onig_sys",
+        "onig",
+        "torch-sys",
+        "tch",
+    ] {
+        assert!(
+            !crates.contains(forbidden),
+            "{forbidden} is in the dependency graph"
+        );
+    }
+}
+
+#[test]
+fn esaxx_has_no_cpp_feature() {
+    let (ok, tree) = cargo_tree(&["--edges", "features", "--invert", "esaxx-rs"]);
+    assert!(ok, "cargo tree failed: {tree}");
+    assert!(
+        tree.contains("esaxx-rs"),
+        "the inverted tree names its root; an empty answer proves nothing: {tree}"
+    );
+    assert!(
+        !tree.contains("esaxx-rs feature \"cpp\""),
+        "the C++ suffix-array build is on: {tree}"
     );
 }

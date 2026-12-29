@@ -17,8 +17,9 @@
 
 use std::net::SocketAddr;
 
-use tonic::transport::{Channel, Server};
+use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
+use yadgar_rank::model::Model;
 use yadgar_rank::rotate::{self, Inputs, Schedule};
 use yadgar_rank::serve::{ClientAuth, ServerTls};
 
@@ -43,8 +44,8 @@ pub fn install_logging() {
         .init();
 }
 
-/// EVERYTHING AFTER THE UPSTREAM CHANNEL EXISTS: the metrics exporter, the
-/// listener, and the bounded drain.
+/// EVERYTHING AFTER THE MODEL IS LOADED: the metrics exporter, the listener,
+/// and the bounded drain.
 ///
 /// One helper rather than several, because this is one stretch of a sequence
 /// whose ORDER is the behaviour. The exporter is installed before the gauge
@@ -59,7 +60,7 @@ pub fn install_logging() {
 pub async fn serve_until_drained(
     mut server: Server,
     tls: Option<ServerTls>,
-    channel: Channel,
+    model: Model,
     watch_inputs: Inputs,
     schedule: Schedule,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -67,7 +68,7 @@ pub async fn serve_until_drained(
     // installs one picks the backend for every service linking it. A failure here
     // is logged and ignored: a service that cannot export metrics should still
     // serve traffic, which is D67's rule applied to the metrics path too.
-    // Named on the way out, for the reason given on RANK_DB_PORT above.
+    // Named on the way out: a bare parse error names no variable.
     let metrics_addr: SocketAddr = env_required("METRICS_LISTEN")?
         .parse()
         .map_err(|e| format!("METRICS_LISTEN is not a host:port address: {e}"))?;
@@ -79,7 +80,7 @@ pub async fn serve_until_drained(
     // recorder is a value nobody ever sees.
     watch_inputs.export_not_after();
 
-    // Named on the way out, for the reason given on RANK_DB_PORT above.
+    // Named on the way out: a bare parse error names no variable.
     let addr: SocketAddr = env_required("LISTEN")?
         .parse()
         .map_err(|e| format!("LISTEN is not a host:port address: {e}"))?;
@@ -109,12 +110,10 @@ pub async fn serve_until_drained(
     // and a budget's clock must start when shutdown is REQUESTED. A `timeout`
     // around the serving future itself would bound the server's whole life
     // instead, and end the process one budget after boot, on every boot.
-    // THE MODULE'S SERVICES GO HERE. The rank serves no RPC: it has no
-    // proto yet. Add each generated server to `routes` (for example
-    // `routes.add_service(FooServiceServer::new(Foo::new(channel)))`) and hand
-    // it `channel`, the balanced channel to the `-db` twin. Until then the
-    // channel is held for the life of the server and dropped after the drain.
-    let routes = tonic::service::Routes::default();
+    // `RankService`, from the one function `tests/boot.rs` serves too. The
+    // model is held for the life of the server and dropped after the drain
+    // (K2 hands it to the service for inference).
+    let routes = yadgar_rank::service::routes(model.info().clone());
 
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(server.add_routes(routes).serve_with_shutdown(addr, async {
@@ -148,6 +147,6 @@ pub async fn serve_until_drained(
         ),
     }
 
-    drop(channel);
+    drop(model);
     Ok(())
 }

@@ -26,6 +26,11 @@ COPY . .
 # base ten times larger carrying a libc nothing here calls (D63).
 RUN cargo build --release --target x86_64-unknown-linux-musl
 
+# THE IMAGE HOLDS NO MODEL WEIGHTS (ADR-1820, superseding ADR-1658's baked
+# half). The model is a separate OCI artifact the pod mounts read-only at
+# RANK_MODEL_DIR before this binary starts, pulled by digest, so a model swap
+# is a values change with no image rebuild. `tests/containerfile.rs` refuses any
+# step here that fetches or copies a model file, or writes where it is mounted.
 # hadolint ignore=DL3007
 FROM ghcr.io/yadgarhq/runtime:latest
 COPY --from=builder /app/target/x86_64-unknown-linux-musl/release/yadgar-rank /yadgar-rank

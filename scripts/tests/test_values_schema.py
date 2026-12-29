@@ -11,12 +11,11 @@ UNTYPED CLOSURE AT EVERY BLOCK, TYPED NOWHERE. A mapping in `values.yaml` become
 scalar or `null` written where a block belongs passes THIS schema and reaches the
 render check instead: `autoscaling: "x"` is `test_render_checks.py`'s territory
 (measured on iam#90 and the ledger-sweep draft: the `must be a map` sentence, no
-schema line). A LEAF is `{}` — no type, no enum, no default, no required. `rank`
-ships no retained typed leaf today (unlike gateway's `toolsPoll.intervalSeconds`
-or the twins' `database.migrationLockTimeoutSeconds`), so nothing here is
-exempted from that rule, and `required` on any new key is explicitly OUT OF
-SCOPE for this PR — `tls.enabled` and `rankDb.tls.enabled` get `required` in
-C-SVb (ADR-0845, ADR-0857/K-8), never in D-S.
+schema line). A LEAF is `{}` — no type, no enum, no default, no required —
+except the leaves named below: `tls.enabled` (C-SVb, ADR-0845), the
+`server.limits` integers (ADR-1006), and K1's model and inference-pool keys,
+whose shape the recall plan rules (ADR-1820). Each exception is a literal
+table in this file, so a new typed leaf fails here until it is named.
 
 THE TWO EXTRAS (keys `values.yaml` omits by design, found by grepping
 `chart/templates` for `.Values` paths `values.yaml` does not declare):
@@ -109,24 +108,68 @@ OPEN_VALUES_PATHS = ("resources", "rollingUpdate")
 # (ADR-0847), because a schema `type: string` or `enum` would pre-empt the
 # named refusal a bare `off` needs — YAML reads it as `false` (coordinator
 # convention item 1). BOOLEAN_SWITCHES is the typed subset.
-REQUIRED_NO_DEFAULT = ("tls.enabled", "rankDb.tls.enabled", "tls.clientAuth")
-BOOLEAN_SWITCHES = ("tls.enabled", "rankDb.tls.enabled")
+#
+# K1 (ADR-1820, P10) ADDS THE MODEL, THE POOL SIZE AND THE RESOURCE REQUESTS:
+# the parent chart names the model and sizes the pod for it, so none of these
+# has a default here. `rank` calls no other module, so the upstream switch
+# `rankDb.tls.enabled` left this set with the upstream.
+REQUIRED_NO_DEFAULT = (
+    "tls.enabled",
+    "tls.clientAuth",
+    "resources.requests.cpu",
+    "resources.requests.memory",
+    "model.id",
+    "model.family",
+    "model.revision",
+    "model.digest",
+    "model.artifact",
+    "inferenceThreads",
+    "inferenceConcurrency",
+)
+BOOLEAN_SWITCHES = ("tls.enabled",)
+
+# THE TYPED MODEL LEAVES (K1). The plan rules their shape, so the schema types
+# them, unlike ADR-0847's `{}` leaves: `family` is the enum of the families the
+# binary loads, `digest` is the manifest SHA-256, `artifact` is an OCI reference
+# pinned by content digest, and `dir` is an absolute path (the one model leaf
+# `values.yaml` ships, because a mount path is not a choice about the model).
+MODEL_TYPED = {
+    "model.dir": {"type": "string", "pattern": "^/"},
+    "model.id": {"type": "string", "minLength": 1},
+    "model.family": {"enum": ["bert", "modernbert"]},
+    "model.revision": {"type": "string", "minLength": 1},
+    "model.digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "model.artifact": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"},
+}
+
+# BLOCKS THAT ARE REQUIRED WHOLE: the root lists `resources` and `model`, and
+# `resources` lists `requests`. Each is a block, not a leaf, so it is in neither
+# set above.
+REQUIRED_BLOCKS = ("resources", "resources.requests", "model")
+
+# BLOCKS THE SCHEMA DECLARES BUT LEAVES OPEN, on purpose: `templates/
+# deployment.yaml` writes `resources` back with `toYaml` unexamined, so a
+# `limits` block or an extended resource (`ephemeral-storage`) must stay legal.
+# Only `requests.cpu` and `requests.memory` are named, to be REQUIRED.
+OPEN_SCHEMA_BLOCKS = ("resources", "resources.requests")
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
 # `required`. Unlike REQUIRED_NO_DEFAULT each IS in `chart/values.yaml` (an
 # explicit value, never compiled in).
 #
-# `rankDb.requestTimeoutSeconds` (ADR-0925 Q-C1, ledger 1490; default 14 under
-# ADR-1006): the bounds are `yadgar_dial`'s `min_request_timeout()` and
-# `max_request_timeout()`; `tests/chart_request_timeout.rs` holds them to the
-# pinned crate.
-#
 # `server.limits.*` (ADR-1006): the bounds are `yadgar_lifecycle`'s
 # `ServerLimits::*` ranges; `tests/chart_server_limits.rs` holds them to the
 # pinned crate.
+#
+# `inferenceThreads`, `inferenceConcurrency`, `inferenceBatchSize` (K1): the
+# inference pool. The binary refuses 0; the sub-batch is at most 200, the
+# request limit (DT-1); threads and permits are bounded at 1024 as
+# `templates/render-checks.yaml` bounds them.
 REQUIRED_BOUNDED_INTEGER = {
-    "rankDb.requestTimeoutSeconds": (14, 59),
+    "inferenceThreads": (1, 1024),
+    "inferenceConcurrency": (1, 1024),
+    "inferenceBatchSize": (1, 200),
     "server.limits.maxConcurrentStreams": (1, 10000),
     "server.limits.keepaliveIntervalSeconds": (1, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
@@ -148,7 +191,7 @@ def helm(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 def render(*arguments: str) -> subprocess.CompletedProcess[str]:
     # `-f CI_VALUES` FIRST, ALWAYS, WHEN THE FILE EXISTS (ADR-0845, C-SVb):
-    # `tls.enabled` and `rankDb.tls.enabled` carry no default any more, and
+    # `tls.enabled` and the K1 model keys carry no default, and
     # this chart's own `ci/values.yaml` is the one place that states the
     # baseline every other render in this file renders against — the same
     # contract `chart_values_override.py` documents for the shared
@@ -232,7 +275,7 @@ def open_block_violations(schema: dict) -> list[str]:
     return [
         path
         for path, subschema in schema_blocks(schema["properties"])
-        if subschema.get("additionalProperties") is not False
+        if subschema.get("additionalProperties") is not False and path not in OPEN_SCHEMA_BLOCKS
     ]
 
 
@@ -242,12 +285,19 @@ def leaf_type_violations(node: dict, prefix: str = "") -> list[str]:
     BOOLEAN_SWITCHES, and `required` naming REQUIRED_NO_DEFAULT keys. PURE.
     """
     violations = []
+    typed = set(BOOLEAN_SWITCHES) | set(REQUIRED_BOUNDED_INTEGER) | set(MODEL_TYPED)
     for key in ("type", "enum", "default"):
-        if key in node and prefix not in BOOLEAN_SWITCHES and prefix not in REQUIRED_BOUNDED_INTEGER:
+        if key in node and prefix not in typed:
             violations.append(key)
     if "required" in node:
         required_paths = {f"{prefix}.{name}" if prefix else name for name in node["required"]}
-        if not required_paths <= set(REQUIRED_NO_DEFAULT) | set(REQUIRED_BOUNDED_INTEGER):
+        allowed = (
+            set(REQUIRED_NO_DEFAULT)
+            | set(REQUIRED_BOUNDED_INTEGER)
+            | set(REQUIRED_BLOCKS)
+            | set(MODEL_TYPED)
+        )
+        if not required_paths <= allowed:
             violations.append("required")
     for key, subschema in (node.get("properties") or {}).items():
         subprefix = f"{prefix}.{key}" if prefix else key
@@ -280,7 +330,6 @@ def test_the_schema_declares_global_as_a_bare_open_map():
 
 def test_the_open_maps_stay_bare():
     schema = load_schema()
-    assert schema["properties"]["resources"] == {}
     assert schema["properties"]["rollingUpdate"] == {}
     assert schema["properties"]["networkPolicy"]["properties"]["clients"] == {}
 
@@ -295,10 +344,39 @@ def test_the_extras_are_leaves_inside_closed_blocks():
     assert scrape_from["additionalProperties"] is False
 
 
+def test_resources_requires_cpu_and_memory_requests_and_nothing_else():
+    """P10: a model server's requests are the parent chart's to state, so both
+    are required with no default; `limits` and any other key stay open."""
+    schema = load_schema()
+    assert schema["properties"]["resources"] == {
+        "properties": {
+            "requests": {
+                "properties": {"cpu": {}, "memory": {}},
+                "required": ["cpu", "memory"],
+            }
+        },
+        "required": ["requests"],
+    }
+    assert "resources" not in load_values()
+
+
+def test_the_model_leaves_carry_the_shapes_the_plan_rules():
+    schema = load_schema()
+    model = schema["properties"]["model"]
+    assert model["additionalProperties"] is False
+    assert sorted(model["required"]) == sorted(p.split(".", 1)[1] for p in MODEL_TYPED)
+    for path, expected in MODEL_TYPED.items():
+        assert model["properties"][path.split(".", 1)[1]] == expected, path
+    assert load_values()["model"] == {"dir": "/var/run/model"}
+    assert load_values()["inferenceBatchSize"] == 8
+
+
 def test_no_type_enum_default_or_required_anywhere():
     schema = load_schema()
     assert "type" not in schema
-    assert "required" not in schema
+    assert sorted(schema["required"]) == sorted(
+        ["resources", "model", "inferenceThreads", "inferenceConcurrency", "inferenceBatchSize"]
+    )
     assert leaf_type_violations(schema) == []
 
 
@@ -310,7 +388,12 @@ def test_the_retained_leaves_are_untyped_task_ships_none():
     """
     schema = load_schema()
     for path in schema_leaves(schema["properties"]):
-        if path in RESERVED or path in BOOLEAN_SWITCHES or path in REQUIRED_BOUNDED_INTEGER:
+        if (
+            path in RESERVED
+            or path in BOOLEAN_SWITCHES
+            or path in REQUIRED_BOUNDED_INTEGER
+            or path in MODEL_TYPED
+        ):
             continue
         leaf = schema
         for step in path.split("."):
@@ -404,16 +487,18 @@ def test_mutation_deleting_global_reddens_the_global_gate():
 def test_mutation_deleting_an_extra_reddens_the_key_set_gate():
     mutant = copy.deepcopy(load_schema())
     del mutant["properties"]["image"]["properties"]["digest"]
-    assert declared_key_set(mutant) != supplied_key_set(load_values())
+    declared = declared_key_set(mutant) - set(REQUIRED_NO_DEFAULT)
+    assert declared != supplied_key_set(load_values())
 
 
 def test_mutation_closing_an_open_map_reddens_the_key_set_gate():
     mutant = copy.deepcopy(load_schema())
-    mutant["properties"]["resources"] = {
-        "properties": {"requests": {}, "limits": {}},
+    mutant["properties"]["rollingUpdate"] = {
+        "properties": {"maxSurge": {}, "maxUnavailable": {}},
         "additionalProperties": False,
     }
-    assert declared_key_set(mutant) != supplied_key_set(load_values())
+    declared = declared_key_set(mutant) - set(REQUIRED_NO_DEFAULT)
+    assert declared != supplied_key_set(load_values())
 
 
 # ── THE RED-CASE TABLE (rendered, both helms via the acceptance sweep) ───────
@@ -439,7 +524,7 @@ def test_two_levels_down_typo_is_refused_by_name(tmp_path):
     assert "namespac" in result.stderr
 
 
-# ── RED CASES: `tls.enabled` AND `rankDb.tls.enabled` CARRY NO DEFAULT (ADR-0845) ──
+# ── RED CASES: `tls.enabled` CARRIES NO DEFAULT (ADR-0845) ──
 #
 # Schema refusals below assert the stable WRAPPER sentence plus the key and
 # its path segment only, never helm's per-leaf wording — measured identical
@@ -452,12 +537,12 @@ SCHEMA_REFUSAL_WRAPPER = "values don't meet the specifications of the schema(s)"
 
 @pytest.mark.parametrize(
     ("key", "parent", "var"),
-    [("tls", "tls", "LISTEN_TLS_ENABLED"), ("rankDb", "rankDb.tls", "RANK_DB_TLS_ENABLED")],
+    [("tls", "tls", "LISTEN_TLS_ENABLED")],
 )
 def test_enabled_wrong_type_is_refused_by_the_schema_naming_key_and_path(
     tmp_path, key, parent, var
 ):
-    body = {key: {"enabled": "true"}} if key == "tls" else {"rankDb": {"tls": {"enabled": "true"}}}
+    body = {key: {"enabled": "true"}}
     result = render("-f", values_file(tmp_path, f"wt-{key}", body))
     assert result.returncode != 0, result.stdout
     assert SCHEMA_REFUSAL_WRAPPER in result.stderr, result.stderr
@@ -465,7 +550,7 @@ def test_enabled_wrong_type_is_refused_by_the_schema_naming_key_and_path(
     assert parent.split(".")[-1] in result.stderr or parent in result.stderr
 
 
-@pytest.mark.parametrize("path", ["tls", "rankDb"])
+@pytest.mark.parametrize("path", ["tls"])
 def test_enabled_null_is_refused_by_the_schema_naming_the_key(tmp_path, path):
     """`enabled: null` is NOT the same shape as the whole block set to null,
     below: `values.yaml` carries no default for `enabled` any more, so
@@ -474,7 +559,7 @@ def test_enabled_null_is_refused_by_the_schema_naming_the_key(tmp_path, path):
     merged values as a value, and the schema refuses it as the wrong type
     rather than as a missing key.
     """
-    body = {"tls": {"enabled": None}} if path == "tls" else {"rankDb": {"tls": {"enabled": None}}}
+    body = {path: {"enabled": None}}
     result = render("-f", values_file(tmp_path, f"null-{path}", body))
     assert result.returncode != 0, result.stdout
     assert SCHEMA_REFUSAL_WRAPPER in result.stderr, result.stderr
@@ -491,17 +576,6 @@ def test_tls_block_null_is_refused_naming_tls_by_the_render_check(tmp_path):
     result = render("-f", values_file(tmp_path, "tls-null-block", "tls:\n"))
     assert result.returncode != 0, result.stdout
     assert "`tls` is absent from the values, so `tls.enabled` cannot be read" in result.stderr
-
-
-def test_rank_db_tls_block_null_is_refused_naming_rank_db_tls_by_the_render_check(tmp_path):
-    result = render(
-        "-f", values_file(tmp_path, "rankdb-tls-null-block", "rankDb:\n  tls:\n")
-    )
-    assert result.returncode != 0, result.stdout
-    assert (
-        "`rankDb.tls.enabled` cannot be read" in result.stderr
-        or "`rankDb.tls` is absent" in result.stderr
-    )
 
 
 def test_tls_not_a_map_is_refused_naming_tls_by_the_render_check(tmp_path):
@@ -528,16 +602,12 @@ def deployment_env(stdout: str) -> dict[str, str]:
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_k1_unconditional_render_matches_the_switch(tmp_path, enabled):
-    body = {
-        "tls": {"enabled": enabled, "clientAuth": "off"},
-        "rankDb": {"tls": {"enabled": enabled}},
-    }
+    body = {"tls": {"enabled": enabled, "clientAuth": "off"}}
     result = render("-f", values_file(tmp_path, f"k1-{enabled}", body))
     assert result.returncode == 0, result.stderr
     env = deployment_env(result.stdout)
     want = "1" if enabled else "0"
     assert env["LISTEN_TLS_ENABLED"] == want, env
-    assert env["RANK_DB_TLS_ENABLED"] == want, env
     # B-U5: the mode renders UNCONDITIONALLY too — the binary refuses its
     # absence whether or not TLS is on.
     assert env["LISTEN_TLS_CLIENT_AUTH"] == "off", env
@@ -556,6 +626,16 @@ def test_k1_unconditional_render_matches_the_switch(tmp_path, enabled):
 CLIENT_CA = {"clientCaSecret": "rank-client-ca", "clientCaSecretKey": "ca.crt"}
 
 
+# THE K1 KEYS `chart/ci/values.yaml` supplies, for a render that drops that
+# file to make `tls.clientAuth` absent: without them the schema would refuse
+# the missing model first, and the case would not reach the key it is about.
+K1_REQUIRED = {
+    key: value
+    for key, value in (yaml.safe_load(CI_VALUES.read_text()) or {}).items()
+    if key in ("resources", "model", "inferenceThreads", "inferenceConcurrency")
+}
+
+
 def without_ci_values(*arguments: str) -> subprocess.CompletedProcess[str]:
     """A render with NO `chart/ci/values.yaml` — the only way to make
     `tls.clientAuth` truly ABSENT, because the CI file states it."""
@@ -563,7 +643,7 @@ def without_ci_values(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_client_auth_absent_is_refused_by_the_schema_naming_the_key(tmp_path):
-    body = {"tls": {"enabled": True}, "rankDb": {"tls": {"enabled": True}}}
+    body = {"tls": {"enabled": True}, **K1_REQUIRED}
     result = without_ci_values("-f", values_file(tmp_path, "ca-absent", body))
     assert result.returncode != 0, result.stdout
     assert SCHEMA_REFUSAL_WRAPPER in result.stderr, result.stderr
@@ -580,7 +660,7 @@ def test_client_auth_absent_is_refused_by_the_render_check_where_no_schema_runs(
     schema = json.loads((copy / "values.schema.json").read_text())
     schema["properties"]["tls"]["required"] = ["enabled"]
     (copy / "values.schema.json").write_text(json.dumps(schema))
-    body = {"tls": {"enabled": True}, "rankDb": {"tls": {"enabled": True}}}
+    body = {"tls": {"enabled": True}, **K1_REQUIRED}
     result = helm("template", "x", str(copy), "-f", values_file(tmp_path, "ca-absent-k1", body))
     assert result.returncode != 0, result.stdout
     assert "`tls.clientAuth` is absent" in result.stderr
@@ -788,11 +868,19 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path):
     shutil.copytree(CHART, copy)
     schema = json.loads((copy / "values.schema.json").read_text())
     schema["properties"]["tls"]["required"] = []
-    schema["properties"]["rankDb"]["properties"]["tls"]["required"] = []
     (copy / "values.schema.json").write_text(json.dumps(schema))
 
     result = subprocess.run(
-        ["helm", "lint", "--strict", str(copy)], capture_output=True, text=True
+        [
+            "helm",
+            "lint",
+            "--strict",
+            str(copy),
+            "-f",
+            values_file(tmp_path, "k1-required", K1_REQUIRED),
+        ],
+        capture_output=True,
+        text=True,
     )
     combined = result.stdout + result.stderr
     assert result.returncode != 0, (
@@ -839,7 +927,7 @@ def test_deleted_autoscaling_enabled_is_a_render_check_not_a_schema_line(tmp_pat
 
 def test_open_map_rows_render_clean(tmp_path):
     for name, body in (
-        ("o1", {"resources": {"foo": {"bar": 1}}}),
+        ("o1", {"resources": {"foo": {"bar": 1}, "requests": {"ephemeral-storage": "1Gi"}}}),
         ("o2", {"global": {"whatever": 1}}),
         ("o3", {"rollingUpdate": {"partition": 1}}),
     ):

@@ -1,8 +1,6 @@
-# A NORMAL Service, unlike rank-db's. This one is called by the gateway over
-# gRPC too, so the same HTTP/2 pinning applies — but the gateway is the thing
-# that will do client-side balancing against it when it exists, and until then a
-# ClusterIP is honest about what is actually happening rather than declaring a
-# balancing story nothing implements.
+# A HEADLESS Service. `recall` calls it over gRPC (ADR-1664), so the same
+# HTTP/2 pinning applies as for every module: the caller balances client-side
+# across the pod addresses DNS returns.
 apiVersion: v1
 kind: Service
 metadata:
@@ -10,14 +8,10 @@ metadata:
 spec:
   # HEADLESS (D23), so DNS returns every pod address rather than one virtual IP.
   #
-  # This changed when the gateway became this service's first gRPC client. gRPC
-  # holds ONE long-lived HTTP/2 connection, so against a virtual IP the caller
-  # reaches whichever pod it connected to and every other replica sits idle while
-  # looking perfectly healthy — and D68's autoscaler answers the resulting latency
-  # by adding pods that also receive nothing.
-  #
-  # It was not wrong before: nothing called this service over gRPC, so nothing
-  # could be pinned. The Service had to change on the day it acquired a caller.
+  # gRPC holds ONE long-lived HTTP/2 connection, so against a virtual IP the
+  # caller reaches whichever pod it connected to and every other replica sits
+  # idle while looking perfectly healthy — and D68's autoscaler answers the
+  # resulting latency by adding pods that also receive nothing.
   clusterIP: None
   selector:
     app: {{ .Chart.Name }}

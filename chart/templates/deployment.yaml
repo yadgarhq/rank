@@ -74,7 +74,7 @@ spec:
       # cannot be granted a permission without granting it to all of them.
       serviceAccountName: {{ .Chart.Name }}
       # NO SERVICE ACCOUNT TOKEN IN THIS POD. This binary calls no Kubernetes
-      # API: it serves gRPC, dials `rank-db`, and reads its configuration from
+      # API: it serves gRPC, loads its model, and reads its configuration from
       # environment variables and mounted files. Mounting a token it does not
       # use hands a credential to anything that reaches the filesystem.
       #
@@ -189,16 +189,33 @@ spec:
             - name: grpc
               containerPort: 50052
           env:
-            - name: RANK_DB_HOST
-              value: {{ .Values.rankDb.host | quote }}
-            - name: RANK_DB_PORT
-              value: {{ .Values.rankDb.port | int64 | quote }}
-            # NO COMPILED-IN DEFAULT (ADR-0569, ADR-0925 Q-C1): the binary refuses
-            # an unset value, so this renders from `rankDb.requestTimeoutSeconds`
-            # unconditionally. Bounded 14..=59 in `values.schema.json`; default 14
-            # (ADR-1006: below the gateway's 16 for this hop).
-            - name: RANK_DB_REQUEST_TIMEOUT_SECONDS
-              value: {{ .Values.rankDb.requestTimeoutSeconds | quote }}
+            # THE MODEL AND THE INFERENCE POOL (K1, ADR-1820). No compiled-in
+            # default for any of the eight (ADR-0569): each renders from a value
+            # `values.schema.json` declares, and the binary refuses an absent or
+            # empty one. The model is a CHART VALUE, never a code constant; the
+            # parent chart names it. `model.dir` is where the `model` image
+            # volume below mounts the artifact, read-only.
+            - name: RANK_MODEL_DIR
+              value: {{ .Values.model.dir | quote }}
+            - name: RANK_MODEL_ID
+              value: {{ .Values.model.id | quote }}
+            - name: RANK_MODEL_FAMILY
+              value: {{ .Values.model.family | quote }}
+            - name: RANK_MODEL_REVISION
+              value: {{ .Values.model.revision | quote }}
+            # The MANIFEST digest the binary recomputes at boot (ADR-1658,
+            # kept by ADR-1820) — not the artifact's OCI content digest, which
+            # `model.artifact` pins for the pull.
+            - name: RANK_MODEL_SHA256
+              value: {{ .Values.model.digest | quote }}
+            # `| int64` because helm hands a values-file number over as a
+            # float64; `render-checks.yaml` refuses a non-whole value first.
+            - name: RANK_INFERENCE_THREADS
+              value: {{ .Values.inferenceThreads | int64 | quote }}
+            - name: RANK_INFERENCE_CONCURRENCY
+              value: {{ .Values.inferenceConcurrency | int64 | quote }}
+            - name: RANK_INFERENCE_BATCH_SIZE
+              value: {{ .Values.inferenceBatchSize | int64 | quote }}
             # STATED HERE BECAUSE THE BINARY NO LONGER CARRIES A DEFAULT
             # (ADR-0569). Both used to fall back to a compiled-in value when
             # unset; that fallback is gone, so a value it renders nowhere is a
@@ -226,63 +243,11 @@ spec:
               value: {{ $limits.maxHeaderListBytes | int64 | quote }}
             - name: LISTEN_MAX_CONNECTION_AGE_SECS
               value: {{ $limits.maxConnectionAgeSeconds | int64 | quote }}
-            # THE HOP TO rank-db, which LISTEN_TLS_ENABLED below says nothing
-            # about: that one describes this pod's own listener.
-            #
-            # RENDERED UNCONDITIONALLY, NEVER BEHIND `rankDb.tls.enabled`
-            # (ADR-0845, C-SVb). The binary refuses to boot when
-            # RANK_DB_TLS_ENABLED is absent or empty rather than defaulting to
-            # cleartext, so a chart that withheld this variable under an `if`
-            # would leave every deployment that has not cut over refusing to
-            # boot instead of dialling cleartext as before.
-            # `templates/render-checks.yaml` (K-1) is this value's named
-            # refusal; the `kindIs "map"` guard here only keeps a malformed
-            # `rankDb.tls` from raising a bare Go template error before that
-            # refusal is reached.
-            - name: RANK_DB_TLS_ENABLED
-              value: {{ ternary "1" "0" (and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled) | quote }}
-            {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled }}
-            # A PATH, never an issuer-specific resource (D80). cert-manager
-            # writes this file in the reference deployment and a hand-assembled
-            # Secret writes it anywhere else; neither the chart nor the binary
-            # can tell the difference, which is the point.
-            - name: RANK_DB_TLS_CA_FILE
-              value: /var/run/config/rank-db-ca/ca.pem
-            {{- end }}
-            {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled .Values.rankDb.tls.clientCertSecret }}
-            # WHO THIS SERVICE SAYS IT IS ON THAT HOP — mutual TLS (ADR-0516),
-            # and a THIRD direction beside the two others in this file.
-            # LISTEN_TLS_* is what rank serves; RANK_DB_TLS_CA_FILE is how rank
-            # verifies rank-db; these two are what rank PRESENTS so rank-db can
-            # authenticate the caller.
-            #
-            # RENDERED ONLY WHEN A SECRET IS NAMED, and
-            # `rankDb.tls.clientCertSecret` is EMPTY by default. So turning
-            # `rankDb.tls.enabled` on encrypts the hop and presents no identity,
-            # exactly as before; naming the Secret is a second, separately
-            # revertible lever. The binary refuses one path without the other, so
-            # the two are rendered together or not at all.
-            #
-            # PATHS, never an issuer-specific resource (D80), for the reason
-            # given on RANK_DB_TLS_CA_FILE above.
-            - name: RANK_DB_TLS_CLIENT_CERT_FILE
-              value: /var/run/secrets/client-cert/client.crt
-            - name: RANK_DB_TLS_CLIENT_KEY_FILE
-              value: /var/run/secrets/client-cert/client.key
-            {{- end }}
-            {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.domain }}
-            # Only when the certificate names something other than the Service.
-            # Unset means "verify against rankDb.host", which is what makes a
-            # certificate issued for the Service name work while the balancer
-            # dials pod addresses.
-            - name: RANK_DB_TLS_DOMAIN
-              value: {{ .Values.rankDb.tls.domain | quote }}
-            {{- end }}
-            # THE OTHER DIRECTION: what a caller reaching THIS service gets.
+            # WHAT A CALLER REACHING THIS SERVICE GETS. `rank` calls no other
+            # module, so this listener is its only transport.
             #
             # RENDERED UNCONDITIONALLY, NEVER BEHIND `tls.enabled` (ADR-0845,
-            # C-SVb), for the same reason as RANK_DB_TLS_ENABLED above: the
-            # binary refuses absence rather than defaulting to cleartext, so
+            # C-SVb): the binary refuses absence rather than defaulting to cleartext, so
             # withholding this under an `if` would leave every deployment that
             # has not cut over refusing to boot. `templates/render-checks.yaml`
             # (K-1) is this value's named refusal.
@@ -330,12 +295,9 @@ spec:
             - name: LISTEN_TLS_CLIENT_CA_FILE
               value: /var/run/config/client-ca/ca.crt
             {{- end }}
-          # This service does NOT wait for rank-db before listening, so the port
-          # opening means "process up", not "dependency healthy" — deliberately.
-          # Blocking startup on a -db that is still migrating would turn one
-          # module's slow boot into a cascading outage, and a pod stuck in
-          # startup is one D68's autoscaler cannot help. A request that cannot
-          # reach the store fails with UNAVAILABLE, which is recoverable.
+          # This service loads and checks its model BEFORE it listens (K1), so
+          # the port opening means "model loaded and its digest checked". It
+          # calls no other module, so there is no dependency to wait for.
           #
           # A tcpSocket probe is still the right one once tls.enabled is set: it
           # completes a TCP connection and no handshake, so it neither needs a
@@ -496,26 +458,14 @@ spec:
             - name: config-shared
               mountPath: /etc/yadgar/config/shared
               readOnly: true
-            {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled }}
-            # A DIRECTORY MOUNT, never subPath. A subPath mount is a one-time
-            # copy that kubelet never refreshes, so the bundle would freeze at
-            # whatever it was when the pod started and a rotated authority would
-            # never reach this process.
-            - name: rank-db-ca
-              mountPath: /var/run/config/rank-db-ca
+            # THE MODEL (ADR-1820): the OCI artifact `model.artifact` names,
+            # mounted read-only at `model.dir`, which is RANK_MODEL_DIR. The
+            # binary recomputes its manifest digest at boot and refuses a
+            # mismatch, so the volume being what the chart says is checked, not
+            # assumed.
+            - name: model
+              mountPath: {{ .Values.model.dir | quote }}
               readOnly: true
-            {{- end }}
-            {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled .Values.rankDb.tls.clientCertSecret }}
-            # A DIRECTORY MOUNT, never subPath — and here the rule is at its most
-            # expensive to break. A subPath mount is a one-time copy kubelet
-            # never refreshes, so a renewed CLIENT certificate would never reach
-            # this process; ADR-0516 makes that an expired leaf that STOPS the
-            # hop to rank-db rather than one that merely weakens it. The rotation
-            # watcher only works because this is a directory.
-            - name: client-cert
-              mountPath: /var/run/secrets/client-cert
-              readOnly: true
-            {{- end }}
             {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled }}
             # A DIRECTORY MOUNT for the same reason, and here it matters more: a
             # frozen serving certificate EXPIRES, and every caller starts
@@ -538,60 +488,25 @@ spec:
         - name: config-shared
           configMap:
             name: shared
-        {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled }}
-        - name: rank-db-ca
-          secret:
-            secretName: {{ required "rankDb.tls.caSecret holds the CA bundle rank-db is verified against and must be set whenever rankDb.tls.enabled is; see the chart's values.yaml" .Values.rankDb.tls.caSecret }}
-            # OPTIONAL, and that is not laxity — it is which error the operator
-            # gets. A required mount that cannot be satisfied leaves the pod in
-            # ContainerCreating with a FailedMount event about a volume. An
-            # optional one mounts an empty directory, the binary finds no file
-            # at RANK_DB_TLS_CA_FILE, and it exits at boot naming THAT PATH and
-            # saying that TLS was asked for so cleartext is not the answer.
-            # Neither starts; only one of them explains itself. There is no
-            # third outcome in which this pod serves traffic over an
-            # unencrypted connection it was told to encrypt.
-            optional: true
-            # ONE KEY, not the whole Secret. The Secret this usually names also
-            # holds a PRIVATE KEY, and this pod has no business being able to
-            # read it. Selecting a single key is what keeps it out, and it is
-            # also what renames whatever the issuer called it to the `ca.pem`
-            # that RANK_DB_TLS_CA_FILE names.
-            items:
-              - key: {{ required "rankDb.tls.caSecretKey names the key inside rankDb.tls.caSecret that holds the CA bundle and must be set whenever rankDb.tls.enabled is; see the chart's values.yaml" .Values.rankDb.tls.caSecretKey | quote }}
-                path: ca.pem
-        {{- end }}
-        {{- if and (kindIs "map" .Values.rankDb.tls) .Values.rankDb.tls.enabled .Values.rankDb.tls.clientCertSecret }}
-        - name: client-cert
-          secret:
-            secretName: {{ .Values.rankDb.tls.clientCertSecret }}
-            # OPTIONAL, and it means the same thing it means on the CA above: the
-            # process MUST NOT START without a usable identity once one has been
-            # asked for, and optional is simply which error says so. A required
-            # mount that cannot be satisfied leaves the pod in ContainerCreating
-            # with a FailedMount event about a volume; an optional one mounts an
-            # empty directory, the binary finds no file at
-            # RANK_DB_TLS_CLIENT_CERT_FILE, and `yadgar_dial::connect_tls`
-            # refuses naming THAT PATH. Neither starts; only one explains itself.
-            # There is no third outcome in which this pod dials rank-db without
-            # the identity it was told to present.
-            optional: true
-            # BOTH KEYS, because a certificate cannot be presented without the
-            # key that proves it. This is this pod's OWN key, which is what makes
-            # it different from the CA mount above — that one selects a single
-            # key precisely to keep rank-db's private key out of this pod.
-            items:
-              - key: {{ required "rankDb.tls.clientCertSecretKey names the key inside rankDb.tls.clientCertSecret that holds the client certificate and must be set whenever rankDb.tls.clientCertSecret is; see the chart's values.yaml" .Values.rankDb.tls.clientCertSecretKey | quote }}
-                path: client.crt
-              - key: {{ required "rankDb.tls.clientKeySecretKey names the key inside rankDb.tls.clientCertSecret that holds the client private key and must be set whenever rankDb.tls.clientCertSecret is; see the chart's values.yaml" .Values.rankDb.tls.clientKeySecretKey | quote }}
-                path: client.key
-        {{- end }}
+        # THE MODEL ARTIFACT, PULLED BY DIGEST BEFORE THE CONTAINER STARTS
+        # (ADR-1820, O-R10 options (a) and (c)). An `image` volume: kubelet
+        # pulls the OCI artifact `model.artifact` names and mounts its files
+        # read-only, so the image holds no weights, no init container is
+        # needed, and a model swap is a values change with no image rebuild.
+        # `model.artifact` is pinned by its OCI content digest
+        # (`<repository>@sha256:<64 hex>`, schema-checked); the binary then
+        # checks the FILE-manifest digest, `model.digest`, against what it
+        # read. A pull that fails leaves the pod in ContainerCreating naming
+        # the volume, which is the refusal a missing model should get.
+        - name: model
+          image:
+            reference: {{ .Values.model.artifact | quote }}
+            pullPolicy: IfNotPresent
         {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled }}
         - name: serving-cert
           secret:
             secretName: {{ required "tls.certSecret holds the certificate and private key this service presents and must be set whenever tls.enabled is; see the chart's values.yaml" .Values.tls.certSecret }}
-            # OPTIONAL, for the same reason as above: it decides WHICH error the
-            # operator gets. A required mount that cannot be satisfied leaves the
+            # OPTIONAL: it decides WHICH error the operator gets. A required mount that cannot be satisfied leaves the
             # pod in ContainerCreating with a FailedMount event about a volume.
             # An optional one mounts an empty directory, the binary finds no file
             # at LISTEN_TLS_CERT_FILE, and it exits at boot naming THAT PATH and
@@ -614,9 +529,9 @@ spec:
         # `optional` or `required` (B-U5, ADR-0854), read from
         # LISTEN_TLS_CLIENT_CA_FILE. A PATH, never a PEM (D80).
         #
-        # NOT `optional: true`, unlike `serving-cert` and `rank-db-ca` above —
-        # and deliberately so (coordinator convention). Those two are
-        # rendered whenever their PARENT toggle is on, so an adopter who
+        # NOT `optional: true`, unlike `serving-cert` above — and
+        # deliberately so (coordinator convention). That one is
+        # rendered whenever its PARENT toggle is on, so an adopter who
         # turned TLS on before issuing the certificate meets an expected,
         # transient gap; this Secret is named only because `clientCaSecret`
         # is already SET to a real name (the gate above is on its

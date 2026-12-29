@@ -110,14 +110,13 @@ block.
 {{- end }}
 
 {{/*
-THE SHAPE OF `tls.enabled` AND `rankDb.tls.enabled`, REFUSED BEFORE
-`templates/deployment.yaml` CAN RENDER THEM (ADR-0845, C-SVb).
+THE SHAPE OF `tls.enabled`, REFUSED BEFORE `templates/deployment.yaml` CAN
+RENDER IT (ADR-0845, C-SVb).
 
-`templates/deployment.yaml` now renders `LISTEN_TLS_ENABLED` and
-`RANK_DB_TLS_ENABLED` UNCONDITIONALLY — ADR-0845 deleted the binary's
-compiled-in default for both, so the chart can no longer skip either
-variable when TLS is "off"; it must always say which one it means, as
-`ternary "1" "0" .Values.tls.enabled` (and the same for `rankDb.tls.enabled`).
+`templates/deployment.yaml` now renders `LISTEN_TLS_ENABLED` UNCONDITIONALLY —
+ADR-0845 deleted the binary's compiled-in default, so the chart can no longer
+skip the variable when TLS is "off"; it must always say which one it means, as
+`ternary "1" "0" .Values.tls.enabled`.
 A BARE `.Values.tls.enabled` read is FAIL-OPEN on a string exactly as
 `autoscaling.enabled` above: `tls.enabled: "false"` reads as off to any
 human, and under Go template truthiness a non-empty string is truthy, so
@@ -126,11 +125,10 @@ believes turned TLS off. This is the same two-part guard every other toggle
 here carries: `hasKey` before `kindIs`, because `kindOf` answers `invalid`
 for a deleted key and for an absent one alike and cannot tell them apart.
 
-`tls` AND `rankDb.tls` ARE GUARDED FIRST, the same `hasKey` then `kindIs "map"`
-idiom as `autoscaling`: `certSecret`, `certSecretKey`, `keySecretKey` and the
+`tls` IS GUARDED FIRST, the same `hasKey` then `kindIs "map"` idiom as
+`autoscaling`: `certSecret`, `certSecretKey`, `keySecretKey` and the
 `clientAuth`, `clientCaSecret` and `clientCaSecretKey` (B-U5) all live
-under `tls`; `caSecret`, `caSecretKey`, `domain`, `clientCertSecret`,
-`clientCertSecretKey` and `clientKeySecretKey` all live under `rankDb.tls`.
+under it. `rank` calls no other module, so it has no upstream TLS block.
 
 `templates/deployment.yaml` CARRIES ITS OWN `kindIs "map"` GUARD on the same
 reads, the same defence `templates/scaledobject.yaml` carries for
@@ -173,55 +171,6 @@ shape is proved sound.
       "would be misread rather than refused until the pod either fails to boot "
       "or serves the wrong transport. Write the bare word `true` or `false`."))
       (kindOf .Values.tls.enabled) (toJson .Values.tls.enabled)) }}
-{{- end }}
-{{- if not (hasKey .Values "rankDb") }}
-{{- fail (join "" (list
-      "rank: `rankDb` is absent from the values, so `rankDb.tls.enabled` cannot "
-      "be read. Helm deletes a null-valued key that a chart in the tree "
-      "declares, and restores no default, so a values file writing `rankDb:` "
-      "with no value leaves this chart with nothing under it. Write the keys "
-      "you mean: `rankDb.tls.enabled` has no default (ADR-0845) and must be "
-      "`true` or `false`.")) }}
-{{- end }}
-{{- if not (kindIs "map" .Values.rankDb) }}
-{{- fail (printf (join "" (list
-      "rank: `rankDb` must be a map and is %s (%s). `host`, `port` and `tls` "
-      "all live under it, so a string, number or list here cannot be read. "
-      "Write the block this chart's `values.yaml` declares."))
-      (kindOf .Values.rankDb) (toJson .Values.rankDb)) }}
-{{- end }}
-{{- if not (hasKey .Values.rankDb "tls") }}
-{{- fail (join "" (list
-      "rank: `rankDb.tls` is absent from the values, so `rankDb.tls.enabled` "
-      "cannot be read. Helm deletes a null-valued key that a chart in the tree "
-      "declares, and restores no default, so a values file writing `rankDb: "
-      "{tls:}` with no value leaves this chart with nothing under it. Write "
-      "the keys you mean: `rankDb.tls.enabled` has no default (ADR-0845) and "
-      "must be `true` or `false`.")) }}
-{{- end }}
-{{- if not (kindIs "map" .Values.rankDb.tls) }}
-{{- fail (printf (join "" (list
-      "rank: `rankDb.tls` must be a map and is %s (%s). `enabled`, `caSecret`, "
-      "`caSecretKey` and `domain` all live under it, so a string, number or "
-      "list here cannot be read. Write the block this chart's `values.yaml` "
-      "declares."))
-      (kindOf .Values.rankDb.tls) (toJson .Values.rankDb.tls)) }}
-{{- end }}
-{{- if not (hasKey .Values.rankDb.tls "enabled") }}
-{{- fail (join "" (list
-      "rank: `rankDb.tls.enabled` is absent. ADR-0845 gives this knob no "
-      "compiled-in default: an absent or nulled value is a choice this chart "
-      "cannot make for an adopter. Write `rankDb.tls.enabled: true` to dial "
-      "rank-db over TLS, or `false` to leave it in cleartext.")) }}
-{{- end }}
-{{- if not (kindIs "bool" .Values.rankDb.tls.enabled) }}
-{{- fail (printf (join "" (list
-      "rank: `rankDb.tls.enabled` must be true or false and is %s (%s). A "
-      "string, number, map or list here is not a toggle: the chart renders "
-      "RANK_DB_TLS_ENABLED from it unconditionally, so a quoted or typed value "
-      "would be misread rather than refused until the pod either fails to boot "
-      "or dials the wrong transport. Write the bare word `true` or `false`."))
-      (kindOf .Values.rankDb.tls.enabled) (toJson .Values.rankDb.tls.enabled)) }}
 {{- end }}
 
 {{/*
@@ -378,6 +327,12 @@ Three bounds ride on the same loop. A port is refused below 1 (port 0 listens on
 nothing) and above 65535, the largest TCP port. A replica count is refused above
 2147483647, the int32 field Kubernetes stores it in. ZERO IS NOT REFUSED FOR `replicaCount`: `replicaCount` 0 stays legal while autoscaling is off (scale to zero, ruled 2026-11-03). `autoscaling.minReplicas` below 2 is refused while autoscaling is on (D55, yaadgaar 482), by the block at the end of this file.
 
+THE THREE INFERENCE POOL KNOBS (K1) are rendered unconditionally, as
+RANK_INFERENCE_THREADS, RANK_INFERENCE_CONCURRENCY and
+RANK_INFERENCE_BATCH_SIZE, and the binary refuses 0: each is a whole number
+from 1. The sub-batch is at most 200, the request limit (DT-1). Threads and
+permits are bounded at 1024, far above any node this estate runs on.
+
 ONLY A KNOB THE RENDER READS IS CHECKED. `replicaCount` feeds `replicas:` only while `autoscaling.enabled` is false, and `autoscaling.minReplicas`
 and `maxReplicas` feed the ScaledObject only while it is true,
 so a bad value in the arm that is off changes nothing and is not refused.
@@ -399,7 +354,9 @@ nil here and is refused too.
 `autoscaling.enabled` is a confirmed bool by the blocks above.
 */}}
 {{- $checks := list
-      (dict "key" "rankDb.port" "value" .Values.rankDb.port "min" 1 "max" 65535) }}
+      (dict "key" "inferenceThreads" "value" .Values.inferenceThreads "min" 1 "max" 1024)
+      (dict "key" "inferenceConcurrency" "value" .Values.inferenceConcurrency "min" 1 "max" 1024)
+      (dict "key" "inferenceBatchSize" "value" .Values.inferenceBatchSize "min" 1 "max" 200) }}
 {{- if .Values.autoscaling.enabled }}
 {{- $checks = append $checks (dict "key" "autoscaling.minReplicas" "value" .Values.autoscaling.minReplicas "max" 2147483647) }}
 {{- $checks = append $checks (dict "key" "autoscaling.maxReplicas" "value" .Values.autoscaling.maxReplicas "max" 2147483647) }}
