@@ -44,7 +44,10 @@
 #
 # NO EGRESS RULE, AND `policyTypes` IS WRITTEN OUT. Module egress policies are
 # declined: nothing here constrains this pod's own outbound traffic to
-# kube-dns. (`rank` dials no other module; the model is pulled by kubelet.) `policyTypes: [Ingress]` is stated rather than inferred
+# kube-dns. (`rank` dials no other module; the model is pulled by kubelet.
+# Its one outbound hop, the score cache's Valkey (K3), needs no rule here for
+# the same reason: what admits it is platform's `valkey-ingress`, which must
+# name `rank` before `cache.enabled` is turned on.) `policyTypes: [Ingress]` is stated rather than inferred
 # because an omitted `policyTypes` derives the type set from which rule blocks
 # happen to be present — behaviour that changes when somebody adds a block, and
 # exactly the kind of implicit rule that makes a policy hard to reason about a

@@ -1,4 +1,4 @@
-//! Boot: the ten variables, the pool bounds, the family check, the boot log
+//! Boot: the ten variables, the four cache variables (K3), the pool bounds, the family check, the boot log
 //! (K1) and the empty model directory (K2).
 //!
 //! Every refusal here is the REAL binary's, run the way a pod runs it
@@ -49,6 +49,33 @@ fn each_required_variable_unset_or_empty_refuses_the_boot_naming_it() {
             );
         }
     }
+}
+
+/// The score cache's four variables (K3), required with no default whether
+/// the cache is enabled or not. The library names the variable first, as
+/// `<NAME>: <why>`.
+#[test]
+fn each_cache_variable_unset_refuses_the_boot_naming_it() {
+    for key in [
+        "RANK_CACHE_ENABLED",
+        "RANK_CACHE_TTL_SECONDS",
+        "RANK_CACHE_MAX_ENTRY_BYTES",
+        "RANK_CACHE_TIMEOUT_MS",
+    ] {
+        let line = refusal(&env_with(key, None));
+        assert!(
+            line.starts_with(&format!("Error: {key}: ")),
+            "{key}: {line}"
+        );
+    }
+}
+
+/// An enabled cache with no hop configured is a deployment mistake, refused
+/// at boot by name (the cache plan: "Configuration mistake: refuse boot").
+#[test]
+fn an_enabled_cache_with_no_valkey_address_refuses_the_boot() {
+    let line = refusal(&env_with("RANK_CACHE_ENABLED", Some("1")));
+    assert!(line.starts_with("Error: YADGAR_VALKEY_ADDR: "), "{line}");
 }
 
 #[test]

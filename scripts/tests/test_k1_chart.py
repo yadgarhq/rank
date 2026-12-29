@@ -61,7 +61,8 @@ def test_the_eight_variables_render_from_the_values_that_name_them(tmp_path):
     pod = one(render(tmp_path, {"model": MODEL, **POOL}), "Deployment")["spec"]["template"]
     (container,) = pod["spec"]["containers"]
     env = {e["name"]: e.get("value") for e in container["env"]}
-    assert {k: v for k, v in env.items() if k.startswith("RANK_")} == {
+    # The four `RANK_CACHE_*` variables are K3's (`test_k3_cache_chart.py`).
+    assert {k: v for k, v in env.items() if k.startswith(("RANK_MODEL_", "RANK_INFERENCE_"))} == {
         "RANK_MODEL_DIR": MODEL["dir"],
         "RANK_MODEL_ID": MODEL["id"],
         "RANK_MODEL_FAMILY": MODEL["family"],

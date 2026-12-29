@@ -77,11 +77,17 @@ RESERVED = ("global",)
 # adopter NAMES its Secret, and a verifying `tls.clientAuth` without one is a
 # render-check refusal (B-U5). `tls.clientAuth` itself left this tuple in B-U5
 # for REQUIRED_NO_DEFAULT below.
+#
+# `valkey.tls.enabled` (K3): declared `{}` so the closure admits it, shipped by
+# no `values.yaml` because it has no default (ADR-0845). It is read only while
+# `cache.enabled` is true, so the schema cannot require it; the template refuses
+# it absent or not a bool then, by name (`test_k3_cache_chart.py`).
 EXTRAS = (
     "image.digest",
     "networkPolicy.scrapeFrom.namespace",
     "tls.clientCaSecret",
     "tls.clientCaSecretKey",
+    "valkey.tls.enabled",
 )
 
 # `values.yaml` paths where the schema stops descending and declares the whole
@@ -128,6 +134,12 @@ REQUIRED_NO_DEFAULT = (
 )
 BOOLEAN_SWITCHES = ("tls.enabled",)
 
+# A TYPED, REQUIRED BOOLEAN THAT DOES SHIP A DEFAULT (K3): `cache.enabled`. The
+# binary requires `RANK_CACHE_ENABLED` whether the cache is on or not, so the
+# schema requires and types the value that renders it; `values.yaml` ships
+# `false` until platform admits `rank` to Valkey.
+REQUIRED_DEFAULTED_BOOLEAN = ("cache.enabled",)
+
 # THE TYPED MODEL LEAVES (K1). The plan rules their shape, so the schema types
 # them, unlike ADR-0847's `{}` leaves: `family` is the enum of the families the
 # binary loads, `digest` is the manifest SHA-256, `artifact` is an OCI reference
@@ -145,7 +157,7 @@ MODEL_TYPED = {
 # BLOCKS THAT ARE REQUIRED WHOLE: the root lists `resources` and `model`, and
 # `resources` lists `requests`. Each is a block, not a leaf, so it is in neither
 # set above.
-REQUIRED_BLOCKS = ("resources", "resources.requests", "model")
+REQUIRED_BLOCKS = ("resources", "resources.requests", "model", "cache")
 
 # BLOCKS THE SCHEMA DECLARES BUT LEAVES OPEN, on purpose: `templates/
 # deployment.yaml` writes `resources` back with `toYaml` unexamined, so a
@@ -175,6 +187,11 @@ REQUIRED_BOUNDED_INTEGER = {
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
     "server.limits.maxHeaderListBytes": (1024, 1048576),
     "server.limits.maxConnectionAgeSeconds": (1, 86400),
+    # K3 (ADR-1661): the score cache, at the cache library's ranges.
+    # `ttlSeconds` ships R0's proposal (`test_k3_cache_chart.py`).
+    "cache.ttlSeconds": (1, 2592000),
+    "cache.maxEntryBytes": (64, 1048576),
+    "cache.timeoutMs": (1, 1000),
 }
 
 
@@ -285,7 +302,12 @@ def leaf_type_violations(node: dict, prefix: str = "") -> list[str]:
     BOOLEAN_SWITCHES, and `required` naming REQUIRED_NO_DEFAULT keys. PURE.
     """
     violations = []
-    typed = set(BOOLEAN_SWITCHES) | set(REQUIRED_BOUNDED_INTEGER) | set(MODEL_TYPED)
+    typed = (
+        set(BOOLEAN_SWITCHES)
+        | set(REQUIRED_DEFAULTED_BOOLEAN)
+        | set(REQUIRED_BOUNDED_INTEGER)
+        | set(MODEL_TYPED)
+    )
     for key in ("type", "enum", "default"):
         if key in node and prefix not in typed:
             violations.append(key)
@@ -294,6 +316,7 @@ def leaf_type_violations(node: dict, prefix: str = "") -> list[str]:
         allowed = (
             set(REQUIRED_NO_DEFAULT)
             | set(REQUIRED_BOUNDED_INTEGER)
+            | set(REQUIRED_DEFAULTED_BOOLEAN)
             | set(REQUIRED_BLOCKS)
             | set(MODEL_TYPED)
         )
@@ -375,7 +398,14 @@ def test_no_type_enum_default_or_required_anywhere():
     schema = load_schema()
     assert "type" not in schema
     assert sorted(schema["required"]) == sorted(
-        ["resources", "model", "inferenceThreads", "inferenceConcurrency", "inferenceBatchSize"]
+        [
+            "resources",
+            "model",
+            "inferenceThreads",
+            "inferenceConcurrency",
+            "inferenceBatchSize",
+            "cache",
+        ]
     )
     assert leaf_type_violations(schema) == []
 
@@ -391,6 +421,7 @@ def test_the_retained_leaves_are_untyped_task_ships_none():
         if (
             path in RESERVED
             or path in BOOLEAN_SWITCHES
+            or path in REQUIRED_DEFAULTED_BOOLEAN
             or path in REQUIRED_BOUNDED_INTEGER
             or path in MODEL_TYPED
         ):
@@ -418,7 +449,7 @@ def test_the_request_timeout_is_a_bounded_required_integer():
 
 def test_the_boolean_switches_are_typed_boolean():
     schema = load_schema()
-    for path in BOOLEAN_SWITCHES:
+    for path in BOOLEAN_SWITCHES + REQUIRED_DEFAULTED_BOOLEAN:
         leaf = schema
         for step in path.split("."):
             leaf = leaf["properties"][step]

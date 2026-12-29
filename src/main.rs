@@ -15,6 +15,7 @@
 //! listening in cleartext instead is the silent downgrade that rule exists to
 //! remove, so there is no path here that does it.
 
+use yadgar_rank::cache::ScoreCache;
 use yadgar_rank::model::{self, Settings};
 use yadgar_rank::rotate;
 use yadgar_rank::serve;
@@ -123,11 +124,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "rank model loaded"
     );
 
+    // THE SCORE CACHE (K3): its four settings, and the Valkey hop when it is
+    // enabled. A configuration mistake refuses the boot naming the variable;
+    // an unreachable Valkey never does (the library dials in the background).
+    let cache = ScoreCache::from_env().map_err(|e| refusal(&e))?;
+    tracing::info!(enabled = cache.enabled(), "rank score cache");
+
     let config = rotate::Configuration::mounted();
-    let watch_inputs = rotate::watch_set(tls.as_ref(), &config);
+    let watch_inputs = rotate::watch_set(tls.as_ref(), &cache, &config);
     let schedule = config.schedule().map_err(|e| e.to_string())?;
 
-    boot::serve_until_drained(server, tls, model, &settings, watch_inputs, schedule).await
+    boot::serve_until_drained(server, tls, model, cache, &settings, watch_inputs, schedule).await
 }
 
 #[cfg(test)]

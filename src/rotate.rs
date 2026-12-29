@@ -28,9 +28,10 @@
 //! The caller selects on that, drains, and returns `Ok(())`. **A change is not
 //! an error, so the exit code is 0.**
 //!
-//! **`rank` CALLS NO OTHER MODULE**, so it presents no client certificate and
-//! trusts no upstream bundle: its material is the listener's and the mounted
-//! configuration document. The model files it reads at boot are not watched:
+//! **`rank` CALLS NO OTHER MODULE**, so it trusts no upstream bundle: its
+//! material is the listener's, the mounted configuration document, and, with
+//! the score cache enabled (K3), the Valkey hop's CA, client leaf, key and
+//! password. The model files it reads at boot are not watched:
 //! they arrive by digest on a read-only volume and cannot change under a
 //! running pod (`src/model/files.rs`).
 //!
@@ -52,7 +53,11 @@ pub use yadgar_lifecycle::rotate::{
     CERTIFICATE_NOT_AFTER, WATCHED_FILES_UNREADABLE,
 };
 
+use std::path::Path;
+
 use yadgar_lifecycle::serve_tls::ServerTls;
+
+use crate::cache::ScoreCache;
 
 /// The `service` label on [`CERTIFICATE_NOT_AFTER`], and the name in the
 /// watcher's log lines.
@@ -92,7 +97,40 @@ const SERVICE: &str = "rank";
 /// process actually loaded. Collecting paths and reading them when the watcher
 /// first polls would put the rest of boot inside a window where a kubelet swap
 /// quietly becomes the baseline, and the real rotation would never be noticed.
+///
+/// **THE SCORE CACHE'S HOP IS FOLDED IN BETWEEN THEM (K3).** `yadgar-cache`
+/// reads the Valkey CA, the client leaf, its key and the password once, at
+/// boot, inside the library. `watched_files()` names those paths, and each is
+/// added here, so a renewed `rank-client-tls` leaf or a rotated password
+/// restarts this pod onto it. The client leaf is reported as the certificate
+/// this process presents. A disabled cache read nothing and adds nothing.
 // ADR-0523-LIBRARY-WATCHED: yadgar_lifecycle::serve_tls::ServerTls
-pub fn watch_set(listener: Option<&ServerTls>, config: &Configuration) -> Inputs {
-    Inputs::of(SERVICE, &[&listener, config])
+// ADR-0523-LIBRARY-WATCHED: yadgar_cache::ValkeyConfig
+pub fn watch_set(
+    listener: Option<&ServerTls>,
+    cache: &ScoreCache,
+    config: &Configuration,
+) -> Inputs {
+    let client = cache.client_certificate();
+    cache
+        .watched_files()
+        .into_iter()
+        .fold(Inputs::of(SERVICE, &[&listener]), |inputs, path| {
+            if Some(path) == client {
+                inputs.take(&ClientLeaf(path))
+            } else {
+                inputs.also(path)
+            }
+        })
+        .take(config)
+}
+
+/// The leaf `rank` presents to Valkey: watched, and its expiry exported as
+/// the `client` certificate.
+struct ClientLeaf<'a>(&'a Path);
+
+impl Material for ClientLeaf<'_> {
+    fn files(&self) -> Vec<File<'_>> {
+        vec![File::certificate(Presented::Client, self.0)]
+    }
 }

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
+use yadgar_rank::cache::ScoreCache;
 use yadgar_rank::model::{Model, Settings};
 use yadgar_rank::pool::Pool;
 use yadgar_rank::rotate::{self, Inputs, Schedule};
@@ -78,6 +79,7 @@ pub async fn serve_until_drained(
     mut server: Server,
     tls: Option<ServerTls>,
     model: Model,
+    cache: ScoreCache,
     settings: &Settings,
     watch_inputs: Inputs,
     schedule: Schedule,
@@ -130,10 +132,16 @@ pub async fn serve_until_drained(
     // and a budget's clock must start when shutdown is REQUESTED. A `timeout`
     // around the serving future itself would bound the server's whole life
     // instead, and end the process one budget after boot, on every boot.
-    // `RankService`, from the one function the tests serve too. The model and
-    // the pool are held by the service for the life of the server (K2).
+    // `RankService`, from the one function the tests serve too. The model, the
+    // pool and the score cache are held by the service for the life of the
+    // server (K2, K3).
     let pool = Pool::new(settings.threads, settings.concurrency)?;
-    let rank = yadgar_rank::service::Rank::new(Arc::new(model), pool, settings.batch_size);
+    let rank = yadgar_rank::service::Rank::new(
+        Arc::new(model),
+        pool,
+        settings.batch_size,
+        Arc::new(cache),
+    );
     let routes = yadgar_rank::service::routes(rank);
 
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
