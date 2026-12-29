@@ -59,7 +59,7 @@ pub const BOOT_DEADLINE: Duration = Duration::from_secs(20);
 /// The script `unshare` runs. Paths arrive as positional arguments — `$1` the
 /// per-test root, `$2` the binary — rather than interpolated into the text.
 const SCRIPT: &str = r#"set -e
-mount -t overlay overlay -o "lowerdir=/etc,upperdir=$1/upper,workdir=$1/work" /etc
+mount -t overlay overlay -o "lowerdir=/etc,upperdir=$1/upper,workdir=$1/work,volatile" /etc
 mkdir -p /etc/yadgar/config/shared
 mount --bind "$1/shared" /etc/yadgar/config/shared
 exec "$2""#;
