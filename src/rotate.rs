@@ -28,11 +28,11 @@
 //! The caller selects on that, drains, and returns `Ok(())`. **A change is not
 //! an error, so the exit code is 0.**
 //!
-//! **THE CLIENT CERTIFICATE IS THE MEMBER WITH THE WORST FAILURE.** ADR-0516
-//! records that an expired CLIENT leaf STOPS a hop rather than degrading it, so
-//! a process that read it once and never again keeps serving perfectly and
-//! stops being able to reach its own store — on a date, with nothing having
-//! warned. The serving leaf is the milder case this module was written for.
+//! **`rank` CALLS NO OTHER MODULE**, so it presents no client certificate and
+//! trusts no upstream bundle: its material is the listener's and the mounted
+//! configuration document. The model files it reads at boot are not watched:
+//! they arrive by digest on a read-only volume and cannot change under a
+//! running pod (`src/model/files.rs`).
 //!
 //! # WHY THE SET IS A FUNCTION AND NOT A RUN OF STATEMENTS IN `main`
 //!
@@ -52,7 +52,6 @@ pub use yadgar_lifecycle::rotate::{
     CERTIFICATE_NOT_AFTER, WATCHED_FILES_UNREADABLE,
 };
 
-use crate::upstream::UpstreamTls;
 use yadgar_lifecycle::serve_tls::ServerTls;
 
 /// The `service` label on [`CERTIFICATE_NOT_AFTER`], and the name in the
@@ -69,44 +68,19 @@ const SERVICE: &str = "rank";
 // verifying mode reads it. `tests/assembly.rs` asserts all three through
 // `watch_set` below.
 
-/// The CA bundle `rank-db`'s certificate is verified against, AND the client
-/// certificate this service presents to it.
-///
-/// **BOTH HALVES, and the second one is the load-bearing member.** The client
-/// certificate and its key are read once in `yadgar_dial::TlsOptions::prepare`,
-/// out of a directory mount that rotates. Left out of the set, this process
-/// works perfectly until that leaf expires and then fails hard, with no exit, no
-/// gauge movement and no log.
-///
-/// The identity is `Some`/`Some` or `None`/`None` and cannot be half of one:
-/// [`crate::upstream::UpstreamTls`] refuses a certificate without its key at
-/// boot, so there is no half-configured arm to handle here.
-impl Material for UpstreamTls {
-    fn files(&self) -> Vec<File<'_>> {
-        let mut files = vec![File::read(self.ca_file())];
-        if let (Some(certificate), Some(key)) =
-            (self.client_certificate_file(), self.client_key_file())
-        {
-            files.push(File::certificate(Presented::Client, certificate));
-            files.push(File::read(key));
-        }
-        files
-    }
-}
-
 /// Everything this deployment read at boot, hashed as it was read.
 ///
-/// **THE LIST IS THE ASSERTION.** A service lists what it HAS. TLS is opt-in at
-/// both ends here and off by default, and `Option<M>: Material` folds an absent
-/// one to nothing, so neither TLS argument needs a branch.
+/// **THE LIST IS THE ASSERTION.** A service lists what it HAS. TLS is opt-in
+/// and off by default, and `Option<M>: Material` folds an absent one to
+/// nothing, so the TLS argument needs no branch.
 ///
-/// **THE MOUNTED CONFIGURATION DOCUMENT IS THE THIRD MEMBER, AND IT IS NOT
+/// **THE MOUNTED CONFIGURATION DOCUMENT IS THE SECOND MEMBER, AND IT IS NOT
 /// OPTIONAL (step 2a).** `config` is `shared/shared.yaml`, mounted from
 /// `yadgarhq/config`'s `shared` ConfigMap, and it is a [`Material`] like the
-/// other two: `Configuration` implements the trait by returning the one file it
+/// listener: `Configuration` implements the trait by returning the one file it
 /// read its schedule from (`yadgar_lifecycle::rotate::Configuration::files`), so
 /// folding it in here joins the document to the ADR-0523 watch set through the
-/// same `Inputs::also` path the listener and the upstream identity already take.
+/// same `Inputs::also` path the listener already takes.
 /// Unlike them it takes `&Configuration` rather than `Option<&Configuration>`
 /// and is folded LAST — every deployment mounts it, so a watch set with neither
 /// TLS setting configured is no longer empty the way `each_configured_half_
@@ -119,10 +93,6 @@ impl Material for UpstreamTls {
 /// first polls would put the rest of boot inside a window where a kubelet swap
 /// quietly becomes the baseline, and the real rotation would never be noticed.
 // ADR-0523-LIBRARY-WATCHED: yadgar_lifecycle::serve_tls::ServerTls
-pub fn watch_set(
-    listener: Option<&ServerTls>,
-    upstream: Option<&UpstreamTls>,
-    config: &Configuration,
-) -> Inputs {
-    Inputs::of(SERVICE, &[&listener, &upstream, config])
+pub fn watch_set(listener: Option<&ServerTls>, config: &Configuration) -> Inputs {
+    Inputs::of(SERVICE, &[&listener, config])
 }

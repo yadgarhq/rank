@@ -12,170 +12,46 @@ image:
 # the caller talking to one replica of the callee.
 replicaCount: 2
 
-resources:
-  requests:
-    cpu: 50m
-    memory: 32Mi
-  limits:
-    memory: 128Mi
+# NO CPU OR MEMORY DEFAULT (P10, ADR-0705). A model server's requests are a
+# property of the model the parent chart names, so `values.schema.json` requires
+# `resources.requests.cpu` and `resources.requests.memory` and this file ships
+# neither: a deployment that forgets them is refused at render rather than
+# scheduled at a size that fits no model. The parent chart sets the memory
+# request to 512 Mi and the limit to 1 Gi at one inference permit and
+# sub-batch 8 (DT-1, P10).
 
-# The HEADLESS Service of the -db twin (D23). Resolving this name yields every
-# ready pod address rather than one virtual IP, which is what makes client-side
-# balancing possible at all.
-rankDb:
-  host: rank-db
-  port: 50051
-
-  # HOW LONG ONE REQUEST TO rank-db MAY WAIT for a peer that is connected and
-  # never replies, in whole seconds (ADR-0705, ADR-0925 Q-C1). The binary has NO
-  # compiled-in default (ADR-0569); this explicit default is the only place 14
-  # lives, and `chart/values.schema.json` makes the key `required`.
-  #
-  # BOUNDED 14..=59 by `yadgar_dial`: below 14 the bound fires before HTTP/2
-  # keepalive can notice a vanished peer, and from 60 up the answer arrives
-  # after the ingress has given up. `tests/chart_request_timeout.rs` holds the
-  # schema's `minimum` and `maximum` to the pinned dial's own.
-  #
-  # THE TIMEOUT CHAIN SHRINKS INWARD (ADR-1006): each hop's timeout sits
-  # strictly below its caller's, so the innermost component reports the real
-  # fault. 14 is below the gateway's 16 for its hop to rank, and above rank-db's
-  # pool acquire timeout (12s under ADR-1006): a request waiting on a pool slot
-  # must be allowed to wait as long as the pool does. 14 is also dial's floor,
-  # so this default cannot go lower. Neither neighbour's value is visible from
-  # this chart; the cross-chart check belongs to the parent chart
-  # (`yadgarhq/yadgar`), ledger 1524.
-  requestTimeoutSeconds: 14
-
-  # The TRANSPORT to that twin. Every server in the estate serves TLS (ledger
-  # 1294), and `enabled` below ships no default (ADR-0845): each deployment
-  # states whether this hop uses it. With `true`, a bearer token and
-  # every rank body are encrypted and the twin's certificate is verified.
-  # With `false`, they cross the pod network in the open.
-  #
-  # PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80). The chart names a
-  # Secret and a key inside it, and the binary is handed a file path. In the
-  # reference deployment cert-manager writes that Secret; on EKS a Secret
-  # assembled by hand produces something neither the chart nor the binary can
-  # tell apart. Nothing here requires a CRD, an issuer or a mesh.
-  tls:
-    # NO DEFAULT HERE ANY MORE (ADR-0845, C-SVb). `enabled` used to ship
-    # `false`, and the binary's own compiled-in default agreed with it;
-    # ADR-0845 deleted that default from the binary, so a chart default would
-    # be the one compiled-in default this knob has left — invisible at the
-    # point of use and wrong the day somebody relies on it.
-    # `chart/values.schema.json` marks the key `required`, so an adopter who
-    # omits it meets a render-time refusal naming `rankDb.tls.enabled` rather
-    # than a hop that silently dials cleartext. `chart/ci/values.yaml` sets it
-    # `true` so every shared gate that lints or renders this chart offline
-    # still has a value to coalesce.
-    #
-    # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. kind serves
-    # TLS on every switch in the estate (ledger 1294), so this is no longer
-    # gated on the servers' own readiness — but turning it on alone still
-    # breaks the hop for every caller still dialling in cleartext, so it
-    # moves with the callers' own flags, once certificates exist.
-    #
-    # THERE IS NO SILENT MIDDLE STATE. `true` with no usable bundle fails at
-    # boot naming the file; it never falls back to cleartext, and it never falls
-    # back to the platform trust store. `false` with a bundle still configured
-    # is the reverted state, and rank logs a warning saying the hop is in
-    # cleartext so nobody has to infer it.
-    #
-    # The Secret holding the authority that signed rank-db's certificate.
-    #
-    # A SECRET, THOUGH A CA IS PUBLIC — because that is where an issuer actually
-    # writes it. Reading it here claims no confidentiality the certificate does
-    # not have.
-    #
-    # NOT A PEM PASTED INTO THIS FILE. The authority rotates, and a copy in git
-    # is correct only until the rotation nobody remembered to follow.
-    caSecret: rank-db-tls
-    # The key inside that Secret which holds the bundle, mounted as `ca.pem`.
-    # Named rather than assumed: `ca.crt` is what cert-manager calls it, and a
-    # Secret assembled by hand for a deployment cert-manager does not run in is
-    # free to call it something else.
-    caSecretKey: ca.crt
-    # The name rank-db's certificate is verified against, when it is NOT
-    # `rankDb.host`.
-    #
-    # EMPTY IS THE RIGHT ANSWER ALMOST ALWAYS. Client-side balancing dials pod
-    # ADDRESSES, and a certificate names a HOST — so leaving this empty verifies
-    # against the Service name above, which is what lets one certificate issued
-    # for the Service work across every pod behind it. Set it only for a
-    # certificate issued for something else, such as a per-namespace FQDN.
-    domain: ""
-
-    # WHO THIS SERVICE SAYS IT IS WHEN IT DIALS rank-db — mutual TLS (ADR-0516).
-    #
-    # A THIRD DIRECTION, and it is not either of the two elsewhere in this file.
-    # `tls` below is what rank SERVES; `caSecret` above is how rank VERIFIES
-    # rank-db. This is what rank PRESENTS to rank-db, so rank-db can authenticate
-    # the caller rather than accepting anything that reaches the port.
-    #
-    # WHY A CERTIFICATE RATHER THAN A NetworkPolicy: ADR-0516. A NetworkPolicy is
-    # enforced by the CNI, so the same manifest protects an EKS deployment and
-    # protects nothing on kind — a control that keeps working while it stops
-    # protecting, which is D80's second and worse failure. A certificate check is
-    # enforced by the services themselves and holds identically everywhere. The
-    # NetworkPolicy still ships, as a second layer rather than as the choice.
-    #
-    # THAT PREMISE IS WITHDRAWN — ADR-0688 (2026-09-14). `kindest/kindnetd:
-    # v20260528-9350166c` runs the kube-network-policies controller and was
-    # measured enforcing ingress live in the `yadgar` namespace on 2026-09-12.
-    # A NetworkPolicy protects this hop on kind too. ADR-0594, as amended by
-    # ADR-0686, ranks mutual TLS and an ingress NetworkPolicy as EQUAL
-    # controls — but only where both sides hold a leaf this deployment issued
-    # AND verifies. The server side is lifted into `yadgar-lifecycle`'s
-    # `ServerTls` (B-U4, ADR-0846), whose `client_ca_root` verifies a caller's
-    # certificate. `rank-db` checks this one once its own B-U5 adoption lands
-    # AND its `tls.clientAuth` is `required` (`off` checks nothing;
-    # `optional` accepts a caller presenting none). Until then the
-    # NetworkPolicy is the only ENFORCED control on this hop; the
-    # certificate stays load-bearing for availability, per the rest of this
-    # note, from then on.
-    #
-    # EMPTY, AND THAT IS ITS OWN LEVER. Turning `enabled` on above encrypts the
-    # hop and presents NO identity, exactly as before. Naming a Secret here is a
-    # separate change that can be reverted on its own, which is the discipline
-    # this cut-over is being done under.
-    #
-    # A DIFFERENT CERTIFICATE FROM `tls.certSecret` BELOW, and the difference is
-    # not cosmetic. A serving leaf is issued for `server auth` and this one for
-    # `client auth`; a peer that trusts the issuer perfectly well still refuses a
-    # leaf naming the wrong purpose. One authority issues both.
-    #
-    # IT ROTATES, AND IT IS WATCHED. The mount is a DIRECTORY, never subPath, and
-    # both files join the rotation watch set this binary assembles at boot (ADR-0523).
-    # That matters MORE here than for the serving certificate: ADR-0516 records
-    # that an expired client leaf STOPS this hop rather than degrading it, so a
-    # process that read the file once and never again works perfectly until the
-    # expiry date and then fails hard.
-    #
-    # THE NAME IN THE CERTIFICATE IS `rank-caller`, WHICH IS NOT A SERVICE NAME
-    # and is not meant to resolve. Nothing checks it today: rank-db's
-    # `client_ca_root` authenticates the DEPLOYMENT that issued the leaf, not
-    # which service presented it. Distinguishing callers is a later change.
-    clientCertSecret: ""
-    # The key inside that Secret holding the certificate, mounted as
-    # `client.crt`. Named rather than assumed, for the reason `caSecretKey` gives.
-    clientCertSecretKey: tls.crt
-    # The key inside that Secret holding the private key, mounted as
-    # `client.key`. Named for the same reason.
-    #
-    # A PRIVATE KEY DOES ENTER THIS POD HERE, unlike the CA mount above, and that
-    # is correct: it is this pod's own key, and a certificate cannot be presented
-    # without it. Both keys are selected by name, so nothing else in the Secret
-    # travels with them.
-    clientKeySecretKey: tls.key
-
-# The TRANSPORT THIS SERVICE SERVES, which is the other half of `rankDb.tls`
-# above: that one encrypts the hop this pod DIALS, this one encrypts the hop the
-# gateway dials to reach this pod. Both halves have to exist before either is
-# worth turning on, which is why they ship in consecutive changes and default
-# off in both.
+# THE MODEL (ADR-1820). A chart value, never a code constant: the parent chart
+# names it, and a model swap is a values change and a sync, with no image
+# rebuild. `id`, `family`, `revision`, `digest` and `artifact` ship NO default:
+# `values.schema.json` requires each, so a deployment names its model or is
+# refused.
 #
-# PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80) — the same shape
-# `rankDb.tls` uses, for the same reason. The chart names a Secret and the keys
+# - `id`: the model's name, as a `Rerank` response reports it.
+# - `family`: `bert` or `modernbert`, the adapter that loads it.
+# - `revision`: the checkpoint revision the artifact was built from.
+# - `digest`: the MANIFEST digest, 64 lowercase hex: SHA-256 over one line
+#   `<sha256>  <path>` per file the loader reads, sorted, joined with `\n`.
+#   The binary recomputes it at boot and refuses a mismatch (ADR-1658).
+# - `artifact`: the OCI reference of the model artifact, pinned by its CONTENT
+#   digest (`<repository>@sha256:<64 hex>`), mounted as an `image` volume
+#   (O-R10 options (a) and (c)). A different hash from `digest`: this one is
+#   what the registry serves, that one is what the binary reads.
+# - `dir`: where the volume is mounted, rendered as RANK_MODEL_DIR. The image
+#   holds nothing there (`tests/containerfile.rs`).
+model:
+  dir: /var/run/model
+
+# THE INFERENCE POOL (K1). `inferenceThreads` and `inferenceConcurrency` ship NO
+# default: like the resource requests they size the pod for its model, so the
+# parent chart states them. `inferenceBatchSize` is the sub-batch, 1 to 200
+# pairs per forward pass (DT-1): the peak memory follows it, not the request's
+# document count.
+inferenceBatchSize: 8
+
+# The TRANSPORT THIS SERVICE SERVES: it encrypts the hop `recall` dials to reach
+# this pod. `rank` dials no other module, so this is its only transport.
+#
+# PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80). The chart names a Secret and the keys
 # inside it, and the binary is handed two file paths. In the reference
 # deployment cert-manager writes that Secret; on EKS a Secret assembled by hand
 # produces something neither the chart nor the binary can tell apart. Nothing
@@ -208,8 +84,7 @@ tls:
   #
   # A `kubernetes.io/tls` Secret is what an issuer writes, and it carries
   # `tls.crt`, `tls.key` and usually `ca.crt` together. A CALLER mounts only the
-  # `ca.crt` out of its upstream's Secret — `rankDb.tls.caSecret` above names
-  # rank-db's — while this pod mounts the certificate and the key out of its
+  # `ca.crt` out of its upstream's Secret, while this pod mounts the certificate and the key out of its
   # own. One object per service, read differently by each side.
   #
   # AN EMPTY VALUE IS A LEGITIMATE DEPLOYMENT RATHER THAN A MISSING ONE. It is
@@ -246,7 +121,7 @@ tls:
 # express, so `templates/render-checks.yaml` refuses it by name.
 #
 # A NEW BLOCK, because this chart had no `server:` block before; the leaves are
-# camelCase with a unit suffix, as `rankDb.requestTimeoutSeconds` is.
+# camelCase with a unit suffix.
 #
 # `maxConnectionAgeSeconds` (ADR-1006, 30 min) is read by `yadgar-lifecycle`
 # from v0.4.0 on; older releases ignore the variable it renders (yaadgaar #417).
@@ -275,17 +150,10 @@ server:
 # but the process would go on using its day-0 material until something restarted
 # it (ADR-0523).
 #
-# So rank hashes the TLS files it read at boot — the serving certificate, its key,
-# the CA bundle rank-db is verified against, and the client certificate and key
-# rank presents to rank-db — and when one of them changes it logs which, and the
+# So rank hashes the TLS files it read at boot — the serving certificate and its
+# key — and when one of them changes it logs which, and the
 # old and new fingerprint, waits out this pod's splay, drains, and exits 0.
 # Kubelet restarts the container and the new process reads the fresh files.
-#
-# THE CLIENT CERTIFICATE IS WHAT THIS MATTERS MOST FOR. ADR-0516 records that an
-# expired client leaf STOPS a hop rather than weakening it, so a process that read
-# it once and never again works perfectly until its expiry date and then cannot
-# reach its own store. The serving leaf degrades what callers see; this one takes
-# the hop away.
 #
 # A HASH RATHER THAN A MODIFICATION TIME, and that is not a detail. Kubelet
 # rotates a mounted Secret by renaming a new `..data` symlink over the old one, so
@@ -390,5 +258,5 @@ topologySpread:
 
 networkPolicy:
   enabled: false
-  clients: [gateway]
+  clients: [recall]
   scrapeFrom: {}

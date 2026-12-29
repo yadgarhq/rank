@@ -65,24 +65,26 @@ mount --bind "$1/shared" /etc/yadgar/config/shared
 exec "$2""#;
 
 /// The environment the chart's `deployment.yaml` renders for a cleartext
-/// deployment, with loopback addresses.
+/// deployment, with loopback addresses and the tiny BERT test cross-encoder.
 ///
 /// Port 0 on both listeners, because the cases in a target run in parallel.
-/// `RANK_DB_HOST` is an address rather than a name, so no case depends on DNS:
-/// the dial is lazy (ADR-0532), so nothing needs to answer on it. Both
-/// `*_TLS_ENABLED` are stated as `"0"` rather than left absent.
+/// `LISTEN_TLS_ENABLED` is stated as `"0"` rather than left absent.
+///
+/// **THE MODEL IS REAL, AND ITS DIGEST IS COMPUTED HERE, NOT BY THE CRATE.**
+/// Boot refuses a model whose manifest digest differs from
+/// `RANK_MODEL_SHA256`, so every case that boots needs the right one. It is
+/// derived by [`manifest_digest`], written in this file from the plan's
+/// definition, so a crate that hashed the wrong thing would disagree with it.
 pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
+    let dir = test_model_dir(BERT);
+    let digest = manifest_digest(&dir, &BERT_FILES);
     vec![
-        ("RANK_DB_HOST", "127.0.0.1"),
-        ("RANK_DB_PORT", "50051"),
         ("LISTEN", "127.0.0.1:0"),
         ("METRICS_LISTEN", "127.0.0.1:0"),
         ("LISTEN_TLS_ENABLED", "0"),
         // REQUIRED with no default (ADR-0854, B-U5), at `off` exactly as
         // `chart/ci/values.yaml` states it.
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
-        ("RANK_DB_TLS_ENABLED", "0"),
-        ("RANK_DB_REQUEST_TIMEOUT_SECONDS", "14"),
         // THE LISTENER'S PROTOCOL LIMITS (ADR-1006): required, no compiled-in
         // default, at the `server.limits` defaults `chart/values.yaml` ships.
         // Without them every case here would be a refused boot.
@@ -91,7 +93,135 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "10"),
         ("LISTEN_MAX_HEADER_LIST_BYTES", "16384"),
         ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
+        // THE MODEL AND THE POOL (K1): eight variables, none with a default.
+        ("RANK_MODEL_DIR", leak(dir.display().to_string())),
+        ("RANK_MODEL_ID", "test/tiny-bert"),
+        ("RANK_MODEL_FAMILY", "bert"),
+        (
+            "RANK_MODEL_REVISION",
+            "0000000000000000000000000000000000000000",
+        ),
+        ("RANK_MODEL_SHA256", leak(digest)),
+        ("RANK_INFERENCE_THREADS", "2"),
+        ("RANK_INFERENCE_CONCURRENCY", "1"),
+        ("RANK_INFERENCE_BATCH_SIZE", "8"),
     ]
+}
+
+/// `cleartext_env` with `key` set to `value`, or removed when `value` is `None`.
+pub fn env_with(key: &str, value: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
+    let mut env: Vec<_> = cleartext_env()
+        .into_iter()
+        .filter(|(k, _)| *k != key)
+        .collect();
+    if let Some(value) = value {
+        let key = cleartext_env()
+            .into_iter()
+            .map(|(k, _)| k)
+            .find(|k| *k == key)
+            .unwrap_or_else(|| panic!("{key} is not a variable cleartext_env sets"));
+        env.push((key, value));
+    }
+    env
+}
+
+/// The variable naming the tiny BERT test cross-encoder (P13, ADR-1820).
+pub const BERT: &str = "RANK_TEST_MODEL_DIR_BERT";
+/// The variable naming the tiny ModernBERT test cross-encoder.
+pub const MODERNBERT: &str = "RANK_TEST_MODEL_DIR_MODERNBERT";
+
+/// The manifest digest of each tiny test model, pinned (ADR-1659: the tests
+/// "check each by its manifest digest"). `.github/test-models/manifest` pins
+/// every file by SHA-256 and `generate.py` is seeded, so these never move
+/// unless that manifest does; a stale or hand-edited local directory fails here
+/// instead of passing against the wrong bytes.
+pub const BERT_DIGEST: &str = "96cc09c659324023391ac255648952ba88645faf99a22aa80d720a0fd755029c";
+pub const MODERNBERT_DIGEST: &str =
+    "44a828b5a7d7c272ae1a993e430ea25b94e6517fbeda99aa691cc10a29a06e5a";
+
+/// The directory `var` names, checked against its pinned manifest digest.
+/// **FAILS, NEVER SKIPS, WHEN IT IS UNSET** (ADR-0650, ADR-1659): CI exports
+/// both from `.github/test-models/manifest`, and a suite that passed without a
+/// model would certify nothing.
+pub fn test_model_dir(var: &str) -> PathBuf {
+    let dir = match std::env::var_os(var) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => panic!(
+            "{var} is not set. The model tests read the tiny random-weight cross-encoders \
+             from RANK_TEST_MODEL_DIR_BERT and RANK_TEST_MODEL_DIR_MODERNBERT, and fail \
+             rather than skip without them. CI exports both from \
+             .github/test-models/manifest; locally, build each directory from that file \
+             (generate.py for the weights, the pinned URLs for the tokenizer)."
+        ),
+    };
+    let (files, pinned): (&[&str], &str) = match var {
+        BERT => (&BERT_FILES, BERT_DIGEST),
+        MODERNBERT => (&MODERNBERT_FILES, MODERNBERT_DIGEST),
+        other => panic!("{other} names no tiny test model"),
+    };
+    let actual = manifest_digest(&dir, files);
+    assert_eq!(
+        actual,
+        pinned,
+        "{var}={} is not the pinned tiny model: rebuild it from .github/test-models/manifest",
+        dir.display()
+    );
+    dir
+}
+
+/// The files each family's loader reads, relative to the model directory, as
+/// the plan lists them (Design, Rank: "one line per file the loader reads";
+/// F6: the base, `config.json`, `tokenizer.json` and, for ModernBERT, the
+/// three head modules after the pooling module).
+pub const BERT_FILES: [&str; 3] = ["config.json", "model.safetensors", "tokenizer.json"];
+pub const MODERNBERT_FILES: [&str; 10] = [
+    "1_Pooling/config.json",
+    "2_Dense/config.json",
+    "2_Dense/model.safetensors",
+    "3_LayerNorm/config.json",
+    "3_LayerNorm/model.safetensors",
+    "4_Dense/config.json",
+    "4_Dense/model.safetensors",
+    "config.json",
+    "model.safetensors",
+    "tokenizer.json",
+];
+
+/// The manifest files of `family` (`"bert"` or `"modernbert"`).
+pub fn manifest_files(family: &str) -> &'static [&'static str] {
+    match family {
+        "bert" => &BERT_FILES,
+        "modernbert" => &MODERNBERT_FILES,
+        other => panic!("no manifest for family {other}"),
+    }
+}
+
+/// The manifest digest of `files` under `dir`, as the plan defines it: one line
+/// `<sha256 of the file>  <path relative to the model directory>` per file,
+/// sorted by path, joined with `\n`, then SHA-256 of that text, lowercase hex.
+pub fn manifest_digest(dir: &Path, files: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut paths = files.to_vec();
+    paths.sort_unstable();
+    let lines: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            let bytes = std::fs::read(dir.join(p))
+                .unwrap_or_else(|e| panic!("{} could not be read: {e}", dir.join(p).display()));
+            format!("{}  {p}", hex(&Sha256::digest(&bytes)))
+        })
+        .collect();
+    hex(&Sha256::digest(lines.join("\n").as_bytes()))
+}
+
+/// Lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A `'static` copy, for the `&'static str` environment the harness takes.
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
 }
 
 /// One line the binary wrote, and which stream it came from.

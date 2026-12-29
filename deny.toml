@@ -76,7 +76,16 @@ yanked = "deny"
 # REVISIT: when `rsa` publishes a fixed release, when sqlx drops the dependency,
 # or if any of the three points above stops holding — particularly a decision to
 # run a `-db` to its engine without TLS.
+#
+# RUSTSEC-2024-0436 — `paste` is UNMAINTAINED (its author archived it). It is
+# not a vulnerability: the advisory names no flaw, and `paste` is a proc-macro,
+# so it runs in the compiler and ships no code in the binary. It reaches this
+# tree only through `gemm`, candle's matrix-multiply crate (candle-core 0.11.1),
+# and ADR-1654 makes candle the inference runtime; there is no candle release
+# without it. REVISIT: when `gemm` or candle drops `paste`, or when an advisory
+# names a flaw in it.
 ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained, no flaw named; a compile-time proc-macro reached only through candle's gemm (ADR-1654). See the note above." },
     { id = "RUSTSEC-2023-0071", reason = "client-side RSA encryption only; no private key held, and the path is skipped over TLS. No fix exists upstream. See the note above." },
 ]
 

@@ -94,14 +94,21 @@ def env(stdout: str) -> dict[str, str]:
     return {e["name"]: e["value"] for e in container["env"] if "value" in e}
 
 
-PORT_KNOBS = [("rankDb.port", "RANK_DB_PORT")]
+# THE INFERENCE POOL (K1). Each is a whole number from 1: the binary refuses 0,
+# and the sub-batch is at most 200, the request limit (DT-1). The schema types
+# them, so a string is refused there before the render check sees it.
+POOL_KNOBS = [
+    ("inferenceThreads", "RANK_INFERENCE_THREADS", 1024),
+    ("inferenceConcurrency", "RANK_INFERENCE_CONCURRENCY", 1024),
+    ("inferenceBatchSize", "RANK_INFERENCE_BATCH_SIZE", 200),
+]
 
 
-@pytest.mark.parametrize("key,var", PORT_KNOBS)
-def test_a_port_renders_both_ends_and_refuses_one_past_each(key, var, tmp_path):
-    for value in (1, 65535, 50052.0, "443"):
-        assert env(rendered(overlay(key, value), tmp_path))[var] == str(int(value))
-    for value in (0, 65536, "0", "65536", 1000000, -1, 1.5, "abc"):
+@pytest.mark.parametrize("key,var,maximum", POOL_KNOBS)
+def test_a_pool_knob_renders_both_ends_and_refuses_one_past_each(key, var, maximum, tmp_path):
+    for value in (1, maximum):
+        assert env(rendered(overlay(key, value), tmp_path))[var] == str(value)
+    for value in (0, maximum + 1, "0", "8", -1, 1.5, "abc"):
         refused_naming(overlay(key, value), key, tmp_path)
 
 

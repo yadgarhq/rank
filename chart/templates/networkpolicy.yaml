@@ -11,11 +11,15 @@
 */}}
 {{- $clients := compact (.Values.networkPolicy.clients | default list) }}
 {{- if not $clients }}
-{{- fail "networkPolicy.enabled is true but networkPolicy.clients names no workload. This template refuses to render rather than emit a rule with an empty `from`, because an empty or missing `from` does NOT deny — the Kubernetes API defines it as matching ALL sources, so the rendered policy would open port 50052 to every pod in the cluster while still listing and describing as a control. Name the workloads that may reach rank (default: [gateway]), or set networkPolicy.enabled to false." }}
+{{- fail "networkPolicy.enabled is true but networkPolicy.clients names no workload. This template refuses to render rather than emit a rule with an empty `from`, because an empty or missing `from` does NOT deny — the Kubernetes API defines it as matching ALL sources, so the rendered policy would open port 50052 to every pod in the cluster while still listing and describing as a control. Name the workloads that may reach rank (default: [recall]), or set networkPolicy.enabled to false." }}
 {{- end }}
 # ONE INGRESS POLICY FOR `rank` (ledger 511, stage 4). It admits the module's
 # gRPC callers on 50052 and, when a scrape source is named, Prometheus on 9090.
 # Everything else that reaches these pods is dropped.
+#
+# THE CALLER IS `recall` (K1): `values.yaml` defaults `networkPolicy.clients` to
+# `[recall]`, the one module that calls rank: it sends the union of its
+# provider candidates to be reranked (ADR-1653). No other module calls rank.
 #
 # THIS IS ONE OF SIX COPIES OF ONE TEMPLATE. The canonical copy is held in
 # `yadgarhq/iam`; `iam-db`, `rank`, `rank-db`, `project` and `project-db` each
@@ -40,7 +44,7 @@
 #
 # NO EGRESS RULE, AND `policyTypes` IS WRITTEN OUT. Module egress policies are
 # declined: nothing here constrains this pod's own outbound traffic to
-# rank-db or kube-dns. `policyTypes: [Ingress]` is stated rather than inferred
+# kube-dns. (`rank` dials no other module; the model is pulled by kubelet.) `policyTypes: [Ingress]` is stated rather than inferred
 # because an omitted `policyTypes` derives the type set from which rule blocks
 # happen to be present — behaviour that changes when somebody adds a block, and
 # exactly the kind of implicit rule that makes a policy hard to reason about a

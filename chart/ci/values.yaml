@@ -12,25 +12,40 @@
 # that renders or lints offline with no override would refuse every such
 # render for a contract it was never told about.
 #
-# tls.enabled, rankDb.tls.enabled: ADR-0845 deleted the binary's compiled-in
-# default for both `LISTEN_TLS_ENABLED` and `RANK_DB_TLS_ENABLED`, and
-# `chart/values.schema.json` marks both `required` to match. `true` is chosen
-# over `false` for both because it is the NEUTRAL choice for every other gate
-# in this file: `tls.certSecret` and `rankDb.tls.caSecret` already ship real
-# Secret names in `chart/values.yaml` regardless of these flags, so turning
+# tls.enabled: ADR-0845 deleted the binary's compiled-in default for
+# `LISTEN_TLS_ENABLED`, and `chart/values.schema.json` marks it `required` to
+# match. `true` is chosen over `false` because it is the NEUTRAL choice for
+# every other gate in this file: `tls.certSecret` already ships a real Secret
+# name in `chart/values.yaml` regardless of the flag, so turning
 # TLS on costs nothing else to coalesce, and it is the shape every offline
 # render in the estate is measured against (the card's own golden render,
 # against origin/main).
 #
 # tls.clientAuth (B-U5, ADR-0854, K-8 step 3): required with no default, like
-# the two switches, because the binary refuses an absent
+# the switch, because the binary refuses an absent
 # `LISTEN_TLS_CLIENT_AUTH`. `"off"` — QUOTED, because YAML reads a bare off as
 # false — is the neutral choice: it asks callers for no certificate, needs no
 # client CA Secret, and is the value the parent chart states for this server
 # (B-P1).
+# resources.requests, model.*, inferenceThreads, inferenceConcurrency (K1,
+# ADR-1820, P10): required with no default, because the parent chart names the
+# model and sizes the pod for it. The values here are PLACEHOLDERS of the right
+# shape, never a real model: an artifact reference no registry serves and a
+# digest of zeros. The memory request and limit are DT-1's (512 Mi, 1 Gi; P10).
 tls:
   enabled: true
   clientAuth: "off"
-rankDb:
-  tls:
-    enabled: true
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+model:
+  id: ci/placeholder
+  family: bert
+  revision: "0000000000000000000000000000000000000000"
+  digest: "0000000000000000000000000000000000000000000000000000000000000000"
+  artifact: ghcr.io/yadgarhq/ci-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+inferenceThreads: 2
+inferenceConcurrency: 1

@@ -87,20 +87,6 @@ fn an_absent_client_auth_is_refused_naming_the_variable_and_the_chart_key() {
     );
 }
 
-/// A bare parse, named on the way out: the port is read before the shared
-/// document, so this also needs no mount namespace.
-#[test]
-fn an_unparsable_db_port_names_the_variable() {
-    let mut vars = cleartext_env();
-    vars.retain(|(k, _)| *k != "RANK_DB_PORT");
-    vars.push(("RANK_DB_PORT", "abc"));
-    let line = refusal_without_mounts(&vars);
-    assert!(
-        line.contains("RANK_DB_PORT is not a port number"),
-        "the refusal must name the variable: {line}"
-    );
-}
-
 /// `LISTEN` is parsed after the shared document is read and the schedule is
 /// resolved, so this boot needs the document mounted to get that far.
 #[test]
@@ -175,29 +161,6 @@ fn a_bind_failure_names_the_listen_address() {
         line.contains("Address already in use"),
         "the refusal must carry the OS reason, not just tonic's own `transport error`: {line}"
     );
-}
-
-/// ADR-0925 Q-C1: `RANK_DB_REQUEST_TIMEOUT_SECONDS` has no compiled-in default, so
-/// each of these four values refuses the boot, naming the variable AND the
-/// chart key that renders it. Read before `shared.yaml`, so no mount namespace.
-#[test]
-fn a_missing_or_out_of_range_request_timeout_names_the_variable_and_the_chart_key() {
-    for bad in [None, Some("0"), Some("13"), Some("60")] {
-        let mut vars = cleartext_env();
-        vars.retain(|(k, _)| *k != "RANK_DB_REQUEST_TIMEOUT_SECONDS");
-        if let Some(value) = bad {
-            vars.push(("RANK_DB_REQUEST_TIMEOUT_SECONDS", value));
-        }
-        let line = refusal_without_mounts(&vars);
-        assert!(
-            line.contains("RANK_DB_REQUEST_TIMEOUT_SECONDS"),
-            "{bad:?}: the refusal must name the variable: {line}"
-        );
-        assert!(
-            line.contains("rankDb.requestTimeoutSeconds"),
-            "{bad:?}: the refusal must name the chart key: {line}"
-        );
-    }
 }
 
 /// ADR-1006: the listener's four protocol limits have no compiled-in default
