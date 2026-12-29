@@ -1,5 +1,5 @@
-//! Boot: the ten variables, the pool bounds, the family check, the boot log and
-//! the `Rerank` stub (K1).
+//! Boot: the ten variables, the pool bounds, the family check, the boot log
+//! (K1) and the empty model directory (K2).
 //!
 //! Every refusal here is the REAL binary's, run the way a pod runs it
 //! (`support::Booted`, in its own mount namespace), so the order in which boot
@@ -8,15 +8,8 @@
 
 mod support;
 
-use std::time::Duration;
-
-use tokio::net::TcpListener;
-use tokio_stream::wrappers::TcpListenerStream;
-
 use support::{cleartext_env, env_with, run_to_exit, Booted, MARGIN};
-use yadgar_rank::model::{Family, ModelInfo, Settings};
-use yadgar_rank::pb::yadgar::rank::v1::rank_service_client::RankServiceClient;
-use yadgar_rank::pb::yadgar::rank::v1::{RerankDocument, RerankRequest};
+use yadgar_rank::model::Settings;
 
 /// Every variable boot requires, with no compiled-in default (ADR-0569).
 const REQUIRED: [&str; 10] = [
@@ -176,48 +169,24 @@ fn a_model_of_another_family_refuses_the_boot_naming_the_family_and_the_director
     assert!(line.contains(dir), "names the model directory: {line}");
 }
 
-/// `Rerank` IS ROUTED, AND IT ANSWERS UNIMPLEMENTED WITH ITS OWN MESSAGE.
-///
-/// tonic answers UNIMPLEMENTED, with an empty message, for a method nobody
-/// registered. So the code alone would pass with the service deleted from
-/// `service::routes`; the message is what proves the stub is the one serving.
-#[tokio::test]
-async fn rerank_answers_unimplemented_from_the_registered_stub() {
-    let info = ModelInfo {
-        id: "test/tiny".to_string(),
-        family: Family::Bert,
-        revision: "abc123".to_string(),
-        digest: "0".repeat(64),
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_routes(yadgar_rank::service::routes(info))
-            .serve_with_incoming(TcpListenerStream::new(listener)),
-    );
-    let mut client = RankServiceClient::connect(format!("http://127.0.0.1:{port}"))
-        .await
-        .expect("the loopback server accepts");
-    let status = tokio::time::timeout(
-        Duration::from_secs(10),
-        client.rerank(RerankRequest {
-            scope: None,
-            query: "how does the borrow checker work".to_string(),
-            documents: vec![RerankDocument {
-                id: "d1".to_string(),
-                text: "Rust borrowing".to_string(),
-            }],
-        }),
-    )
-    .await
-    .expect("answers within 10 s")
-    .expect_err("K1 serves no ranking");
-    assert_eq!(status.code(), tonic::Code::Unimplemented);
+/// AN EMPTY MODEL DIRECTORY REFUSES THE BOOT OF THE REAL BINARY (K2; O-R10,
+/// #1369 variant A2: an image volume over a non-image artifact mounts empty,
+/// with no error). The refusal names the first manifest file by path, and the
+/// process never reaches its listener, so `Rerank` is never served.
+#[test]
+fn an_empty_model_directory_refuses_the_boot_before_the_listener() {
+    let empty =
+        std::env::temp_dir().join(format!("yadgar-rank-empty-model-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    let dir: &'static str = Box::leak(empty.display().to_string().into_boxed_str());
+    let (status, output) = run_to_exit(&env_with("RANK_MODEL_DIR", Some(dir)));
+    let _ = std::fs::remove_dir(&empty);
+    assert!(!status.success(), "{output}");
+    let first = empty.join("config.json").display().to_string();
+    assert!(output.contains(&first), "names {first}: {output}");
     assert!(
-        status.message().contains("K2"),
-        "the stub's own message, not tonic's unrouted answer: {:?}",
-        status.message()
+        !output.contains("rank listening"),
+        "no listener opens: {output}"
     );
 }
 

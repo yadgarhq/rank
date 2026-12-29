@@ -1,5 +1,5 @@
 //! The "rank listening" line names which `ClientAuth` mode the listener is
-//! running under (ledger 1422, mirroring rank-db#87/db810a3).
+//! running under (ledger 1422, mirroring task-db#87/db810a3).
 //!
 //! **WHY A SECOND CASE BESIDE `off`.** A test that only boots with
 //! `LISTEN_TLS_CLIENT_AUTH=off` and asserts the field reads `"off"` stays

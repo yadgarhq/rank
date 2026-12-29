@@ -489,7 +489,7 @@ spec:
           configMap:
             name: shared
         # THE MODEL ARTIFACT, PULLED BY DIGEST BEFORE THE CONTAINER STARTS
-        # (ADR-1820, O-R10 options (a) and (c)). An `image` volume: kubelet
+        # (ADR-1820, O-R10 options (a) and (c')). An `image` volume: kubelet
         # pulls the OCI artifact `model.artifact` names and mounts its files
         # read-only, so the image holds no weights, no init container is
         # needed, and a model swap is a values change with no image rebuild.

@@ -25,14 +25,14 @@
 //!   (CLS or mean, as its config states), `2_Dense`, `3_LayerNorm` and
 //!   `4_Dense` (one output), each from its own directory.
 //!
-//! K1 loads the head and checks its shape; K2 runs it. A head that could not
+//! K1 loads the head and checks its shape; K2 runs it ([`Scorer::forward`]). A head that could not
 //! give one score per pair refuses the boot here, naming the file that says
 //! so, rather than failing the first request.
 //!
 //! The weights load as f32 on the CPU, from the bytes `files` read: the crate
 //! forbids `unsafe`, so the memory-mapped loader is not used.
 
-use candle_core::{DType, Device};
+use candle_core::{DType, Device, Module, Tensor, D};
 use candle_nn::{LayerNorm, Linear, VarBuilder};
 use candle_transformers::models::{bert, modernbert};
 use serde_json::Value;
@@ -46,6 +46,24 @@ use super::{Family, LoadError};
 pub enum Pooling {
     Mean,
     Cls,
+}
+
+impl Pooling {
+    /// One vector per row of `hidden` (`[batch, tokens, width]`), with `mask`
+    /// (`[batch, tokens]`, 1 for a token and 0 for padding): the first
+    /// token's, or the average of the unmasked tokens' (sentence-transformers
+    /// clamps the token count at 1e-9, so an all-pad row gives zeros).
+    pub fn apply(self, hidden: &Tensor, mask: &Tensor) -> candle_core::Result<Tensor> {
+        match self {
+            Self::Cls => hidden.narrow(1, 0, 1)?.squeeze(1),
+            Self::Mean => {
+                let mask = mask.to_dtype(hidden.dtype())?.unsqueeze(D::Minus1)?;
+                let sum = hidden.broadcast_mul(&mask)?.sum(1)?;
+                let count = mask.sum(1)?.clamp(1e-9, f64::MAX)?;
+                sum.broadcast_div(&count)
+            }
+        }
+    }
 }
 
 /// The activation a sentence-transformers `Dense` module applies after its
@@ -63,6 +81,18 @@ pub struct Dense {
     pub activation: Activation,
 }
 
+impl Dense {
+    /// The linear map, then the activation. GELU is torch's exact (erf) form,
+    /// `torch.nn.GELU`'s default, not the tanh approximation.
+    pub fn forward(&self, xs: &Tensor) -> candle_core::Result<Tensor> {
+        let xs = self.linear.forward(xs)?;
+        match self.activation {
+            Activation::Gelu => xs.gelu_erf(),
+            Activation::Identity => Ok(xs),
+        }
+    }
+}
+
 /// The BERT head: the pooler over the first token, then the classifier.
 #[derive(Debug, Clone)]
 pub struct BertHead {
@@ -77,6 +107,31 @@ pub struct ModernBertHead {
     pub dense: Dense,
     pub norm: LayerNorm,
     pub score: Dense,
+}
+
+impl BertHead {
+    /// One score per row of `hidden`: tanh of the pooler over the first
+    /// token, then the classifier, as `BertForSequenceClassification` runs.
+    pub fn forward(&self, hidden: &Tensor) -> candle_core::Result<Tensor> {
+        let first = hidden.narrow(1, 0, 1)?.squeeze(1)?;
+        let pooled = self.pooler.forward(&first)?.tanh()?;
+        self.classifier.forward(&pooled)?.squeeze(D::Minus1)
+    }
+}
+
+impl ModernBertHead {
+    /// One score per row of `hidden`, with `mask` marking the padding.
+    pub fn forward(&self, hidden: &Tensor, mask: &Tensor) -> candle_core::Result<Tensor> {
+        self.score_pooled(&self.pooling.apply(hidden, mask)?)
+    }
+
+    /// One score per pooled vector (`[batch, width]`): `2_Dense`,
+    /// `3_LayerNorm` (eps 1e-5) and `4_Dense`.
+    pub fn score_pooled(&self, pooled: &Tensor) -> candle_core::Result<Tensor> {
+        let xs = self.dense.forward(pooled)?;
+        let xs = self.norm.forward(&xs)?;
+        self.score.forward(&xs)?.squeeze(D::Minus1)
+    }
 }
 
 /// A loaded cross-encoder, by family: the encoder and its head.
@@ -97,6 +152,25 @@ impl Scorer {
         match self {
             Self::Bert { .. } => Family::Bert,
             Self::ModernBert { .. } => Family::ModernBert,
+        }
+    }
+}
+
+impl Scorer {
+    /// One raw score per pair: `ids`, `type_ids` and `mask` are
+    /// `[batch, tokens]` u32, padded, with `mask` 1 on a token. ModernBERT
+    /// has no segment embedding, so it ignores `type_ids`.
+    pub fn forward(
+        &self,
+        ids: &Tensor,
+        type_ids: &Tensor,
+        mask: &Tensor,
+    ) -> candle_core::Result<Tensor> {
+        match self {
+            Self::Bert { encoder, head } => {
+                head.forward(&encoder.forward(ids, type_ids, Some(mask))?)
+            }
+            Self::ModernBert { encoder, head } => head.forward(&encoder.forward(ids, mask)?, mask),
         }
     }
 }

@@ -2,10 +2,15 @@
 
 The **rank** module: one cross-encoder reranking model, loaded at boot, served
 over `yadgar.rank.v1.RankService` (ADR-1653). `recall` calls it to rerank the
-union of its provider candidates. Stage K1 of
+union of its provider candidates. Stages K1 and K2 of
 [`plans/the-recall-module.md`](https://github.com/yadgarhq/docs/blob/main/plans/the-recall-module.md)
-ships the skeleton: boot, TLS, the model load and its digest check. `Rerank`
-answers `UNIMPLEMENTED` until K2.
+ship boot, TLS, the model load and its digest check (K1), and `Rerank` (K2):
+cross-encoder scores for up to 200 documents, in sub-batches of
+`RANK_INFERENCE_BATCH_SIZE` pairs, on `RANK_INFERENCE_THREADS` threads under
+`RANK_INFERENCE_CONCURRENCY` permits. A request that finds no permit before its
+`grpc-timeout` answers `DEADLINE_EXCEEDED`. `examples/parity.rs` compares a
+model's scores with a reference file; real-model parity is a manual run
+(ADR-1659).
 
 Decisions in [`yadgarhq/docs`](https://github.com/yadgarhq/docs): ADR-1654
 (candle, pure Rust), ADR-1658 (the digest check at boot), ADR-1659 (tiny test

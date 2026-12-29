@@ -127,7 +127,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let watch_inputs = rotate::watch_set(tls.as_ref(), &config);
     let schedule = config.schedule().map_err(|e| e.to_string())?;
 
-    boot::serve_until_drained(server, tls, model, watch_inputs, schedule).await
+    boot::serve_until_drained(server, tls, model, &settings, watch_inputs, schedule).await
 }
 
 #[cfg(test)]
