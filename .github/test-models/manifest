@@ -1,0 +1,35 @@
+# Test models for `cargo test` (recall P13, yaadgaar 1359, ADR-1659).
+#
+# The shared `ci-pr.yaml` `test` job (yadgarhq/actions) reads this file. Each
+# line is one file: `<variable> <file> <sha256> <source>`. The job puts the file
+# at `$RUNNER_TEMP/test-models/<variable>/<file>`, checks it with `sha256sum -c`,
+# caches the directory by this directory's digest, and exports `<variable>` to
+# `cargo test`. A source is a huggingface.co URL at a 40-hex commit, or
+# `generate:<family>`, which runs `generate.py <family> <dir>` here.
+#
+# K1 reads one tiny random-weight cross-encoder per family (ADR-1820): a BERT
+# one with a `classifier` head, and a ModernBERT one with the four head modules
+# of the real reranker. The weights, configs and heads are generated, because no
+# licensed tiny-random checkpoint exists and no `cross-encoder/*` file may be
+# used (MS MARCO, #1342; see generate.py). The tokenizers are the Apache-2.0 base
+# models' own: bert-base-uncased and ModernBERT-base.
+#
+# `scripts/tests/test_test_models.py` checks every line here.
+
+RANK_TEST_MODEL_DIR_BERT tokenizer.json ce64fce797c24f68df90b40a3f74f579b336a493db14bd583fd520ea0d8c9a98 https://huggingface.co/google-bert/bert-base-uncased/resolve/86b5e0934494bd15c9632b12f734a8a67f723594/tokenizer.json
+RANK_TEST_MODEL_DIR_BERT tokenizer_config.json a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10 https://huggingface.co/google-bert/bert-base-uncased/resolve/86b5e0934494bd15c9632b12f734a8a67f723594/tokenizer_config.json
+RANK_TEST_MODEL_DIR_BERT config.json f6a84601abe1662eb9099611bf26e68a0597014db4b347f56ce6998e678ab782 generate:bert
+RANK_TEST_MODEL_DIR_BERT model.safetensors ec06ff90f324c0b80691a0b2d74841e854befe4a893bbea0d3865478c6843d69 generate:bert
+
+RANK_TEST_MODEL_DIR_MODERNBERT tokenizer.json 9fd55248d51d33976b324fc11592e28071da7d41e0e9401dfb7082e30574b7b1 https://huggingface.co/answerdotai/ModernBERT-base/resolve/8949b909ec900327062f0ebf497f51aef5e6f0c8/tokenizer.json
+RANK_TEST_MODEL_DIR_MODERNBERT tokenizer_config.json 3cd2017ff46d0a527e5d39cae39272eccfa1f19bb9f89b05d166aab2e38354e2 https://huggingface.co/answerdotai/ModernBERT-base/resolve/8949b909ec900327062f0ebf497f51aef5e6f0c8/tokenizer_config.json
+RANK_TEST_MODEL_DIR_MODERNBERT special_tokens_map.json ea97ecdbcc73713039d8d64dbb05e3689495c96657fbd9a18f5bed381be81049 https://huggingface.co/answerdotai/ModernBERT-base/resolve/8949b909ec900327062f0ebf497f51aef5e6f0c8/special_tokens_map.json
+RANK_TEST_MODEL_DIR_MODERNBERT config.json 3ee7f3804b865ce4f44eb2619bc794a6bcf9a15b94c51d4dfc94137203bad95a generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT model.safetensors c6771c35ba29e642c2ec4b6f059a1bc69f995851c1da4ff5dd1201f7b575958f generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 1_Pooling/config.json 59cc060d385b773b8fa9f3613573e654e9ca8eea9cb181f747d805177f138afd generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 2_Dense/config.json e2fa960ab416ef1ca581b219feda14fd9b4651c87f7b35592ea97b0a9268dd33 generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 2_Dense/model.safetensors e7395fc5bc466ed7ed389082b3fea2354b07d86ea6860c12c028602f837259ea generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 3_LayerNorm/config.json 1608e1a6e08df5a8c28d03049ef470629c3e490bdca132e9cebffd79e3e5b9c9 generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 3_LayerNorm/model.safetensors 1bbbe52a092763eb7dea7d1eb6111276aed18b11d2f6507f0e8896dc28a5765a generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 4_Dense/config.json 03276568ebdfd789ca6fc73aae67daf2c07de28cdcab3b903fb8aca542faa5ee generate:modernbert
+RANK_TEST_MODEL_DIR_MODERNBERT 4_Dense/model.safetensors 4f362073c77bc27b510fd3f3a1f7c69e318a640e4c8eaca63399b8ab57c16154 generate:modernbert
