@@ -33,6 +33,7 @@ use rcgen::{
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 
+use yadgar_rank::cache::ScoreCache;
 use yadgar_rank::rotate::{
     self, Configuration, Presented, CERTIFICATE_NOT_AFTER, WATCHED_FILES_UNREADABLE,
 };
@@ -253,7 +254,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
     for mode in ["optional", "required"] {
         let listener = listener_with(&mount, mode, Some("ca.pem"));
         assert_eq!(
-            rotate::watch_set(Some(&listener), &config).watched(),
+            rotate::watch_set(Some(&listener), &ScoreCache::disabled(), &config).watched(),
             vec![
                 mount.path("tls.pem").as_path(),
                 mount.path("tls-key.pem").as_path(),
@@ -266,7 +267,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
 
     let off = listener_with(&mount, "off", Some("ca.pem"));
     assert_eq!(
-        rotate::watch_set(Some(&off), &config).watched(),
+        rotate::watch_set(Some(&off), &ScoreCache::disabled(), &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -291,7 +292,12 @@ fn the_watch_set_holds_every_file_this_deployment_configured() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
-        rotate::watch_set(Some(&listener_tls(&mount)), &config).watched(),
+        rotate::watch_set(
+            Some(&listener_tls(&mount)),
+            &ScoreCache::disabled(),
+            &config
+        )
+        .watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -304,13 +310,95 @@ fn the_watch_set_holds_every_file_this_deployment_configured() {
     );
 }
 
+/// THE SCORE CACHE'S HOP FILES JOIN THE WATCH SET (K3; the cache plan, CP3).
+/// `yadgar-cache` reads the Valkey CA, the client leaf, its key and the
+/// password once, at boot, inside the library, where `boot-reads-watched`
+/// cannot see the reads. So this case is what holds them to the set: every
+/// path `ValkeyConfig::watched_files()` names is watched, between the
+/// listener's material and the mounted document, and the client leaf is
+/// reported as the certificate `rank` presents. A disabled cache adds nothing.
+#[tokio::test]
+async fn an_enabled_cache_watches_every_file_its_hop_read() {
+    let mut files = generation("rank");
+    files.push(("password".to_string(), "s3cret\n".to_string()));
+    let mount = Mount::new(&files);
+    let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
+    let vars: Vec<(String, String)> = [
+        ("RANK_CACHE_ENABLED", "1".to_string()),
+        ("RANK_CACHE_TTL_SECONDS", "3600".to_string()),
+        ("RANK_CACHE_MAX_ENTRY_BYTES", "256".to_string()),
+        ("RANK_CACHE_TIMEOUT_MS", "25".to_string()),
+        // Nothing listens there; the warm-up's dials fail and nothing waits.
+        ("YADGAR_VALKEY_ADDR", "127.0.0.1:1".to_string()),
+        ("VALKEY_TLS_ENABLED", "1".to_string()),
+        (
+            "VALKEY_TLS_CA_FILE",
+            mount.path("ca.pem").display().to_string(),
+        ),
+        (
+            "VALKEY_TLS_CLIENT_CERT_FILE",
+            mount.path("tls.pem").display().to_string(),
+        ),
+        (
+            "VALKEY_TLS_CLIENT_KEY_FILE",
+            mount.path("tls-key.pem").display().to_string(),
+        ),
+        (
+            "YADGAR_VALKEY_PASSWORD_FILE",
+            mount.path("password").display().to_string(),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let cache = ScoreCache::from_lookup(&|name| {
+        vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    })
+    .expect("an enabled cache over TLS");
+
+    let hop: Vec<PathBuf> = cache
+        .watched_files()
+        .into_iter()
+        .map(Path::to_path_buf)
+        .collect();
+    assert_eq!(
+        hop,
+        vec![
+            mount.path("ca.pem"),
+            mount.path("tls.pem"),
+            mount.path("tls-key.pem"),
+            mount.path("password"),
+        ],
+        "the library names the four files its hop read"
+    );
+    let inputs = rotate::watch_set(None, &cache, &config);
+    let mut expected: Vec<&Path> = hop.iter().map(PathBuf::as_path).collect();
+    expected.push(config.path());
+    assert_eq!(inputs.watched(), expected, "each of them is watched");
+    assert_eq!(
+        inputs.not_after(Presented::Client),
+        Some(LEAF_NOT_AFTER),
+        "the client leaf is reported as the certificate rank presents to Valkey"
+    );
+
+    assert_eq!(
+        rotate::watch_set(None, &ScoreCache::disabled(), &config).watched(),
+        vec![config.path()],
+        "a disabled cache has no hop and adds nothing"
+    );
+}
+
 /// THE CERTIFICATE IS FIRST, because it is the one the gauge and the
 /// fingerprints speak for — and this service presents no client leaf.
 #[test]
 fn each_certificate_is_reported_as_the_one_it_is() {
     let mount = Mount::new(&generation("rank"));
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
-    let inputs = rotate::watch_set(Some(&listener_tls(&mount)), &config);
+    let inputs = rotate::watch_set(
+        Some(&listener_tls(&mount)),
+        &ScoreCache::disabled(),
+        &config,
+    );
 
     assert_eq!(
         inputs.watched().first(),
@@ -335,14 +423,19 @@ fn each_configured_half_contributes_on_its_own() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
-        rotate::watch_set(None, &config).watched(),
+        rotate::watch_set(None, &ScoreCache::disabled(), &config).watched(),
         vec![config.path()],
         "with neither TLS setting configured, the mounted configuration document is the \
          only thing watched — it is unconditional, unlike the TLS material either side of it"
     );
 
     assert_eq!(
-        rotate::watch_set(Some(&listener_tls(&mount)), &config).watched(),
+        rotate::watch_set(
+            Some(&listener_tls(&mount)),
+            &ScoreCache::disabled(),
+            &config
+        )
+        .watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -368,7 +461,12 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
     let recorder = DebuggingRecorder::new();
     let snapshotter: Snapshotter = recorder.snapshotter();
     metrics::with_local_recorder(&recorder, || {
-        rotate::watch_set(Some(&listener_tls(&mount)), &config).export_not_after()
+        rotate::watch_set(
+            Some(&listener_tls(&mount)),
+            &ScoreCache::disabled(),
+            &config,
+        )
+        .export_not_after()
     });
 
     let emitted = snapshotter.snapshot().into_vec();
@@ -438,7 +536,11 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
 fn the_unreadable_gauge_carries_this_service_and_is_published_at_zero_too() {
     let mount = Mount::new(&generation("rank"));
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
-    let inputs = rotate::watch_set(Some(&listener_tls(&mount)), &config);
+    let inputs = rotate::watch_set(
+        Some(&listener_tls(&mount)),
+        &ScoreCache::disabled(),
+        &config,
+    );
 
     let recorder = DebuggingRecorder::new();
     let snapshotter: Snapshotter = recorder.snapshotter();

@@ -48,6 +48,63 @@ model:
 # document count.
 inferenceBatchSize: 8
 
+# THE D17 COMPUTE CACHE (K3, ADR-1661): one score per (model checkpoint digest,
+# query, document text), kept in the shared estate Valkey through the D19
+# library `yadgar-cache`. The key is a SHA-256 of the three, so no text reaches
+# Valkey and a new model never reads an old model's entry. A cache fault
+# computes the score and never fails the request. Each key renders one
+# `RANK_CACHE_*` variable, and all four are rendered whether the cache is on or
+# not: the binary requires each and has no default (ADR-0569). The names and
+# ranges are the cache library's consumer contract (plans/the-cache-library.md,
+# "Configuration").
+cache:
+  # OFF UNTIL PLATFORM ADMITS `rank` TO VALKEY. The library's consumer contract
+  # ships `true`; this chart ships `false` because the estate Valkey is TLS-only
+  # with client auth required, and platform mints no `rank-client-tls` leaf and
+  # has no `rank` line in `valkey-ingress` yet. An enabled cache with neither
+  # would only fault (and compute) on every call. Off, `rank` reads no Valkey
+  # variable and never dials. Flip it with the platform prerequisite.
+  enabled: false
+  # SECONDS AN ENTRY LIVES: R0's proposal for the `rank` cache, 3,600 s
+  # (docs measurements/recall-r0-inference-2026-12-28.md, criterion 10: 93% of
+  # the (query, passage) repeats that 24 h would keep come within an hour).
+  # Required by the schema, an integer 1 to 2,592,000 (the library's range).
+  ttlSeconds: 3600
+  # The largest payload written, in bytes (64 to 1,048,576). A score is five
+  # bytes; 256 is the cache plan's budget row for `rank`.
+  maxEntryBytes: 256
+  # The most one read or write may take, in milliseconds (1 to 400). The read
+  # also stops at the caller's deadline, whichever comes first. The schema caps
+  # it at 400, below the library's 1,000: a call with no deadline reads the
+  # cache before it asks for a permit, and a stalled read must still leave its
+  # #1392 refusal (no permit free) inside 500 ms.
+  timeoutMs: 25
+
+# THE VALKEY HOP, read only while `cache.enabled` is true. The same shape and
+# variable names as gateway's (ADR-0845, ADR-0852): the address, the password
+# file, and TLS with the client leaf `rank` presents.
+valkey:
+  # `host:port`. With TLS on, the library dials the host on 6380, the estate's
+  # fixed TLS port, whatever port is written here.
+  addr: valkey:6379
+  # The Secret platform's bootstrap mints, and the key holding the password.
+  passwordSecret: valkey-password
+  passwordSecretKey: password
+  tls:
+    # REQUIRED WITH NO DEFAULT while `cache.enabled` is true (ADR-0845): it
+    # renders VALKEY_TLS_ENABLED. `true` dials the cache over TLS, trusting only
+    # the CA below and presenting `clientCertSecret`; it never falls back to
+    # cleartext. The estate Valkey requires both.
+    #
+    # The Secret holding the authority that signed the cache's certificate, and
+    # the key inside it. ONE KEY is mounted, never the whole Secret, which also
+    # holds the cache's private key.
+    caSecret: valkey-tls
+    caSecretKey: ca.crt
+    # The leaf `rank` presents to Valkey (`tls.crt` and `tls.key`), issued by
+    # platform with the other `<module>-client-tls` leaves.
+    clientCertSecret: rank-client-tls
+
 # The TRANSPORT THIS SERVICE SERVES: it encrypts the hop `recall` dials to reach
 # this pod. `rank` dials no other module, so this is its only transport.
 #

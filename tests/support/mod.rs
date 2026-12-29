@@ -107,6 +107,13 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         ("RANK_INFERENCE_THREADS", "2"),
         ("RANK_INFERENCE_CONCURRENCY", "1"),
         ("RANK_INFERENCE_BATCH_SIZE", "8"),
+        // THE SCORE CACHE (K3): four variables, none with a default, at the
+        // chart's `cache.*` defaults. Disabled, as `chart/values.yaml` ships it
+        // until platform admits `rank` to Valkey, so no case here dials one.
+        ("RANK_CACHE_ENABLED", "0"),
+        ("RANK_CACHE_TTL_SECONDS", "3600"),
+        ("RANK_CACHE_MAX_ENTRY_BYTES", "256"),
+        ("RANK_CACHE_TIMEOUT_MS", "25"),
     ]
 }
 

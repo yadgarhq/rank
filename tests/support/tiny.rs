@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use yadgar_rank::cache::ScoreCache;
 use yadgar_rank::model::{self, Family, Model, Settings};
 use yadgar_rank::pb::yadgar::common::v1::Scope;
 use yadgar_rank::pb::yadgar::rank::v1::{RerankDocument, RerankRequest};
@@ -63,10 +64,29 @@ pub fn load(var: &str, family: Family) -> Model {
 /// A `Rank` over the tiny model, with its own pool, so its counters are this
 /// case's alone.
 pub fn rank(var: &str, family: Family, threads: usize, concurrency: usize, batch: usize) -> Rank {
+    cached(
+        var,
+        family,
+        threads,
+        concurrency,
+        batch,
+        Arc::new(ScoreCache::disabled()),
+    )
+}
+
+/// [`rank`] in front of `cache` (K3).
+pub fn cached(
+    var: &str,
+    family: Family,
+    threads: usize,
+    concurrency: usize,
+    batch: usize,
+    cache: Arc<ScoreCache>,
+) -> Rank {
     let settings = settings(var, family, threads, concurrency, batch);
     let model = model::load(&settings).unwrap_or_else(|e| panic!("{var}: {e}"));
     let pool = Pool::new(settings.threads, settings.concurrency).expect("a pool");
-    Rank::new(Arc::new(model), pool, settings.batch_size)
+    Rank::new(Arc::new(model), pool, settings.batch_size, cache)
 }
 
 /// A scope, as `recall` sends one.

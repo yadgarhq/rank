@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "yadgar/rank",
-  "$comment": "ADR-0847 (closed schemas; render checks own types) and ADR-0850 (closure is per chart — this file closes only the keys `rank` itself owns). Untyped closure at every block, typed nowhere: a mapping becomes `properties` + `additionalProperties: false` with no `type`, so a scalar or null written where a block belongs passes THIS schema and reaches render-checks.yaml instead (ADR-0794/0797, landed by D-M ledger 1135, rank#71) — `autoscaling: \"x\"` is that file's territory, not this one's. A leaf is `{}`: no type, no enum, no default, no required. The exception landed by C-SVb (ADR-0845): `tls.enabled` carries `type: boolean` and its block carries `required: [enabled]` — the binary has no compiled-in default for `LISTEN_TLS_ENABLED`, so this chart can have none for the value that renders it either. `chart/ci/values.yaml` ships it `true` so every shared gate that lints or renders this chart offline still has a value to coalesce (C-A2). B-U5 (ADR-0854) adds `clientAuth` to `tls`'s `required` and NOTHING else: the leaf stays `{}`, because `templates/render-checks.yaml` owns its type and its three values (`off`, `optional`, `required`) — a schema `type` or `enum` would pre-empt the named refusal a bare `off` needs (YAML reads it as false). `chart/ci/values.yaml` ships it `\"off\"`. ADR-1006 adds the four `server.limits` leaves (connection age omitted until tonic#2780 ships; yaadgaar #417) in a typed shape: `type: integer` with a `minimum` and `maximum` equal to `yadgar_lifecycle::serve_tls::ServerLimits`' ranges, each listed under `server.limits`' `required`; `values.yaml` ships the ADR-1006 defaults and `tests/chart_server_limits.rs` holds both to the pinned crate. `keepaliveTimeoutSeconds` below `keepaliveIntervalSeconds` is cross-key, so `templates/render-checks.yaml` owns it. K1 (the recall plan, ADR-1820) adds the model and the inference pool, TYPED because the plan rules their shape: `model` is closed and every leaf is required with no default in `values.yaml` except `dir` (`family` the enum `bert`, `modernbert`; `digest` 64 lowercase hex, the manifest digest; `artifact` an OCI reference pinned by content digest; `dir` an absolute path); `inferenceThreads` and `inferenceConcurrency` are required integers of at least 1 with no default; `inferenceBatchSize` is a required integer from 1 to 200 whose `values.yaml` value is 8 (DT-1). `resources.requests.cpu` and `.memory` are required with no default (P10): a model server's size is the parent chart's to state. Open maps, and why: `global` (every module in the parent's coalesced tree receives it whether or not this chart's own templates read `.Values.global`, ADR-0850 — an undeclared `global` refuses the parent's own default render); `resources` below `requests` (templates/deployment.yaml does `toYaml .Values.resources` unexamined, so `limits` and any other key stay open); `rollingUpdate` (`{{- with .Values.rollingUpdate }}` writes back whatever map it is handed, so `rollingUpdate: {}` returning the field to Kubernetes' own default has to stay legal). `networkPolicy.clients` is a list, not a block, and lists are `{}` too: its items are unindexed strings (`range $clients`), not gateway's typed peer objects — this chart's copy of networkpolicy.yaml is not gateway's. The keys `values.yaml` omits by design (extras, measured by grepping `chart/templates` for `.Values` paths `values.yaml` does not declare): `image.digest` (templates/deployment.yaml reads it to build the published image reference; ci-release rewrites it at package time, D65); `networkPolicy.scrapeFrom.namespace` (values.yaml ships `scrapeFrom: {}`; templates/networkpolicy.yaml reads the nested key directly); and `tls.clientCaSecret`, `tls.clientCaSecretKey` — declared by the B-U5E expand (ADR-0854): `templates/deployment.yaml` mounts the client CA only when `tls.enabled` is true and `clientCaSecret` names a Secret, and `values.yaml` ships neither. All four are declared as leaves inside otherwise-closed blocks, so `scrapeFrom` is a closed one-key block rather than staying the open map its empty default would otherwise draft.",
+  "$comment": "ADR-0847 (closed schemas; render checks own types) and ADR-0850 (closure is per chart \u2014 this file closes only the keys `rank` itself owns). Untyped closure at every block, typed nowhere: a mapping becomes `properties` + `additionalProperties: false` with no `type`, so a scalar or null written where a block belongs passes THIS schema and reaches render-checks.yaml instead (ADR-0794/0797, landed by D-M ledger 1135, rank#71) \u2014 `autoscaling: \"x\"` is that file's territory, not this one's. A leaf is `{}`: no type, no enum, no default, no required. The exception landed by C-SVb (ADR-0845): `tls.enabled` carries `type: boolean` and its block carries `required: [enabled]` \u2014 the binary has no compiled-in default for `LISTEN_TLS_ENABLED`, so this chart can have none for the value that renders it either. `chart/ci/values.yaml` ships it `true` so every shared gate that lints or renders this chart offline still has a value to coalesce (C-A2). B-U5 (ADR-0854) adds `clientAuth` to `tls`'s `required` and NOTHING else: the leaf stays `{}`, because `templates/render-checks.yaml` owns its type and its three values (`off`, `optional`, `required`) \u2014 a schema `type` or `enum` would pre-empt the named refusal a bare `off` needs (YAML reads it as false). `chart/ci/values.yaml` ships it `\"off\"`. ADR-1006 adds the four `server.limits` leaves (connection age omitted until tonic#2780 ships; yaadgaar #417) in a typed shape: `type: integer` with a `minimum` and `maximum` equal to `yadgar_lifecycle::serve_tls::ServerLimits`' ranges, each listed under `server.limits`' `required`; `values.yaml` ships the ADR-1006 defaults and `tests/chart_server_limits.rs` holds both to the pinned crate. `keepaliveTimeoutSeconds` below `keepaliveIntervalSeconds` is cross-key, so `templates/render-checks.yaml` owns it. K1 (the recall plan, ADR-1820) adds the model and the inference pool, TYPED because the plan rules their shape: `model` is closed and every leaf is required with no default in `values.yaml` except `dir` (`family` the enum `bert`, `modernbert`; `digest` 64 lowercase hex, the manifest digest; `artifact` an OCI reference pinned by content digest; `dir` an absolute path); `inferenceThreads` and `inferenceConcurrency` are required integers of at least 1 with no default; `inferenceBatchSize` is a required integer from 1 to 200 whose `values.yaml` value is 8 (DT-1). `resources.requests.cpu` and `.memory` are required with no default (P10): a model server's size is the parent chart's to state. Open maps, and why: `global` (every module in the parent's coalesced tree receives it whether or not this chart's own templates read `.Values.global`, ADR-0850 \u2014 an undeclared `global` refuses the parent's own default render); `resources` below `requests` (templates/deployment.yaml does `toYaml .Values.resources` unexamined, so `limits` and any other key stay open); `rollingUpdate` (`{{- with .Values.rollingUpdate }}` writes back whatever map it is handed, so `rollingUpdate: {}` returning the field to Kubernetes' own default has to stay legal). `networkPolicy.clients` is a list, not a block, and lists are `{}` too: its items are unindexed strings (`range $clients`), not gateway's typed peer objects \u2014 this chart's copy of networkpolicy.yaml is not gateway's. The keys `values.yaml` omits by design (extras, measured by grepping `chart/templates` for `.Values` paths `values.yaml` does not declare): `image.digest` (templates/deployment.yaml reads it to build the published image reference; ci-release rewrites it at package time, D65); `networkPolicy.scrapeFrom.namespace` (values.yaml ships `scrapeFrom: {}`; templates/networkpolicy.yaml reads the nested key directly); and `tls.clientCaSecret`, `tls.clientCaSecretKey` \u2014 declared by the B-U5E expand (ADR-0854): `templates/deployment.yaml` mounts the client CA only when `tls.enabled` is true and `clientCaSecret` names a Secret, and `values.yaml` ships neither. All four are declared as leaves inside otherwise-closed blocks, so `scrapeFrom` is a closed one-key block rather than staying the open map its empty default would otherwise draft. K3 (the recall plan, ADR-1661) adds `cache`, TYPED as `server.limits` is, because the cache library's consumer contract rules each leaf: `enabled` a boolean, `ttlSeconds` an integer 1 to 2592000 whose `values.yaml` value is R0's proposal (3600), `maxEntryBytes` 64 to 1048576, `timeoutMs` 1 to 400 (narrower than the library's 1000: a stalled read must leave a no-deadline call's #1392 refusal inside 500 ms), all four `required` (the binary requires the four `RANK_CACHE_*` variables whether the cache is on or not). `valkey` is untyped closure like the rest: `templates/deployment.yaml` refuses its absent or mistyped leaves by name while `cache.enabled` is true, and `valkey.tls.enabled` ships no default (ADR-0845).",
   "properties": {
     "image": {
       "properties": {
@@ -67,6 +67,47 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 200
+    },
+    "cache": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2592000
+        },
+        "maxEntryBytes": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 1048576
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 400
+        }
+      },
+      "required": ["enabled", "ttlSeconds", "maxEntryBytes", "timeoutMs"],
+      "additionalProperties": false
+    },
+    "valkey": {
+      "properties": {
+        "addr": {},
+        "passwordSecret": {},
+        "passwordSecretKey": {},
+        "tls": {
+          "properties": {
+            "enabled": {},
+            "caSecret": {},
+            "caSecretKey": {},
+            "clientCertSecret": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "tls": {
       "properties": {
@@ -174,6 +215,7 @@
     "model",
     "inferenceThreads",
     "inferenceConcurrency",
-    "inferenceBatchSize"
+    "inferenceBatchSize",
+    "cache"
   ]
 }

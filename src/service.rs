@@ -8,6 +8,12 @@
 //! DEADLINE_EXCEEDED and runs none either, and a request with no deadline
 //! that finds no permit free at once answers the same (`pool.rs`, #1392).
 //!
+//! **A CACHED PAIR RUNS NO INFERENCE (K3, ADR-1661).** Each pair is looked
+//! up in the D17 score cache first, in one read bounded by the cache timeout
+//! and the caller's deadline. Only the misses are scored, and their scores are
+//! stored without the answer waiting. A request whose every pair is cached
+//! asks for no permit. A cache fault is a miss: it never fails the request.
+//!
 //! **THE ORDER IS THE SCORE'S, THEN THE ID'S.** Descending score; equal
 //! scores by id, ascending, so one request always gets one order.
 
@@ -18,11 +24,13 @@ use std::time::Duration;
 use prost::Message;
 use tonic::service::Routes;
 use tonic::{Request, Response, Status};
+use yadgar_cache::Key;
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
-use crate::infer::{self, InferError};
+use crate::cache::ScoreCache;
+use crate::infer::{self, InferError, Scored};
 use crate::model::{Model, ModelInfo};
 use crate::pb::yadgar::common::v1::Scope;
 use crate::pb::yadgar::rank::v1::rank_service_server::{RankService, RankServiceServer};
@@ -53,14 +61,16 @@ pub struct Rank {
     model: Arc<Model>,
     pool: Pool,
     batch_size: usize,
+    cache: Arc<ScoreCache>,
 }
 
 impl Rank {
-    pub fn new(model: Arc<Model>, pool: Pool, batch_size: usize) -> Self {
+    pub fn new(model: Arc<Model>, pool: Pool, batch_size: usize, cache: Arc<ScoreCache>) -> Self {
         Self {
             model,
             pool,
             batch_size,
+            cache,
         }
     }
 
@@ -128,12 +138,75 @@ fn expired() -> Status {
 }
 
 impl Rank {
+    /// The answer to a valid request: each pair's score from the cache when
+    /// it holds one, from the model when it does not (K3), in the score's
+    /// order.
     async fn answer(
         &self,
         deadline: Option<tokio::time::Instant>,
         req: RerankRequest,
     ) -> Result<Response<RerankResponse>, Status> {
         validate(&req)?;
+        let RerankRequest {
+            query, documents, ..
+        } = req;
+        let info = self.model.info();
+        let keys: Vec<Key> = documents
+            .iter()
+            .map(|d| self.cache.key(&info.digest, &query, &d.text))
+            .collect();
+        // ONE READ FOR EVERY PAIR, BEFORE A PERMIT IS ASKED FOR. It is
+        // bounded by the cache timeout and by the caller's deadline, whichever
+        // comes first; with no deadline, by the timeout alone (#1392). A
+        // fault is a miss: the pair is computed (ADR-1661).
+        let mut scores = self
+            .cache
+            .lookup(&keys, deadline.map(tokio::time::Instant::into_std))
+            .await;
+        let missing: Vec<usize> = (0..scores.len()).filter(|&i| scores[i].is_none()).collect();
+        // EVERY PAIR CACHED, NO PERMIT: a request that needs no inference does
+        // not wait for, or get refused by, a saturated pool.
+        if !missing.is_empty() {
+            let texts = missing.iter().map(|&i| documents[i].text.clone()).collect();
+            let computed = self.infer(deadline, query, texts).await?;
+            // Stored on a spawned task: the answer does not wait for the write.
+            let _write = self.cache.store(
+                missing
+                    .iter()
+                    .zip(&computed)
+                    .map(|(&i, &scored)| (keys[i].clone(), scored))
+                    .collect(),
+            );
+            for (i, scored) in missing.into_iter().zip(computed) {
+                scores[i] = Some(scored);
+            }
+        }
+        let mut ranked: Vec<RankedDocument> = documents
+            .into_iter()
+            .zip(scores)
+            .filter_map(|(d, s)| {
+                s.map(|s| RankedDocument {
+                    id: d.id,
+                    score: f64::from(s.score),
+                    truncated: s.truncated,
+                })
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+        Ok(Response::new(RerankResponse {
+            ranked,
+            model: info.id.clone(),
+            checkpoint_sha256: info.digest.clone(),
+        }))
+    }
+
+    /// Scores `texts` against `query` on the pool, within the deadline.
+    async fn infer(
+        &self,
+        deadline: Option<tokio::time::Instant>,
+        query: String,
+        texts: Vec<String>,
+    ) -> Result<Vec<Scored>, Status> {
         let permit = self.pool.acquire(deadline).await.map_err(|e| match e {
             Refused::Expired => expired(),
             Refused::Closed => Status::internal("the inference permits are closed"),
@@ -141,10 +214,6 @@ impl Rank {
         let model = self.model.clone();
         let batch_size = self.batch_size;
         let job_deadline = deadline.map(tokio::time::Instant::into_std);
-        let RerankRequest {
-            query, documents, ..
-        } = req;
-        let texts: Vec<String> = documents.iter().map(|d| d.text.clone()).collect();
         let job = self.pool.run(permit, move |probe| {
             let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
             infer::score(&model, &query, &texts, batch_size, job_deadline, probe)
@@ -155,28 +224,12 @@ impl Rank {
                 .map_err(|_| expired())?,
             None => job.await,
         };
-        let scored = joined
+        joined
             .map_err(|e| Status::internal(format!("the inference job failed: {e}")))?
             .map_err(|e| match e {
                 InferError::Expired => expired(),
                 InferError::Tokenize(_) | InferError::Model(_) => Status::internal(e.to_string()),
-            })?;
-        let mut ranked: Vec<RankedDocument> = documents
-            .into_iter()
-            .zip(scored)
-            .map(|(d, s)| RankedDocument {
-                id: d.id,
-                score: f64::from(s.score),
-                truncated: s.truncated,
             })
-            .collect();
-        ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
-        let info = self.model.info();
-        Ok(Response::new(RerankResponse {
-            ranked,
-            model: info.id.clone(),
-            checkpoint_sha256: info.digest.clone(),
-        }))
     }
 }
 
