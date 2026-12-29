@@ -143,12 +143,15 @@ fn a_bind_failure_names_the_listen_address() {
     vars.push(("LISTEN", listen.as_str()));
 
     let mut booted = Booted::start(&vars);
-    // Fires regardless of whether the real bind that follows succeeds — see
-    // `serve_until_drained`, which logs it before spawning the server task.
-    booted.wait_until_listening();
+    // The listener is bound BEFORE "rank listening" is logged (see
+    // `serve_until_drained`), so a failed bind exits without ever logging it.
     let status = booted.wait_for_exit("on its own after the bind failed", MARGIN);
     let seen = booted.seen().join("\n");
     drop(holder);
+    assert!(
+        !seen.contains("\"rank listening\""),
+        "a failed bind must not log that the server is listening: {seen}"
+    );
 
     let line = refusal_line(status, &seen);
     assert!(
@@ -201,4 +204,36 @@ fn an_absent_server_limit_is_refused_naming_the_variable_and_the_chart_key() {
             "{var}: the refusal must name the chart value {chart}: {line}"
         );
     }
+}
+
+/// THE LINE MEANS THE PORT IS BOUND (yaadgaar #1389, the race write#14 fixed).
+/// `rank listening` used to be logged before the server task was spawned, with
+/// the inference pool built in between, so a client that connected the moment
+/// it read the line could get `ConnectionRefused`. The race is narrow, so one
+/// boot proves little: boot repeatedly and connect with NO retry each time.
+#[test]
+fn the_listening_line_is_never_logged_before_the_port_accepts_a_connection() {
+    for round in 0..25 {
+        let listen = free_port();
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != "LISTEN");
+        vars.push(("LISTEN", listen.as_str()));
+        let mut booted = Booted::start(&vars);
+        booted.wait_until_listening();
+        let connected = std::net::TcpStream::connect(&listen);
+        booted.terminate();
+        connected.unwrap_or_else(|e| {
+            panic!("round {round}: the line was logged but {listen} refused: {e}")
+        });
+    }
+}
+
+/// A loopback address nothing holds: bound to port 0, read, then released, so
+/// the binary under test can bind it.
+fn free_port() -> String {
+    let probe = TcpListener::bind("127.0.0.1:0").expect("a free port must be available");
+    probe
+        .local_addr()
+        .expect("a bound listener has an address")
+        .to_string()
 }
