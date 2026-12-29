@@ -8,7 +8,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod infer;
 pub mod model;
+pub mod pool;
 pub mod rotate;
 pub mod serve;
 pub mod service;

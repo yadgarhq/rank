@@ -34,7 +34,7 @@ replicaCount: 2
 #   The binary recomputes it at boot and refuses a mismatch (ADR-1658).
 # - `artifact`: the OCI reference of the model artifact, pinned by its CONTENT
 #   digest (`<repository>@sha256:<64 hex>`), mounted as an `image` volume
-#   (O-R10 options (a) and (c)). A different hash from `digest`: this one is
+#   (O-R10 options (a) and (c')). A different hash from `digest`: this one is
 #   what the registry serves, that one is what the binary reads.
 # - `dir`: where the volume is mounted, rendered as RANK_MODEL_DIR. The image
 #   holds nothing there (`tests/containerfile.rs`).

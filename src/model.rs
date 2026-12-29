@@ -44,12 +44,26 @@ pub struct ModelInfo {
     pub digest: String,
 }
 
+/// The most tokens a pair is given, whatever the model's own limit.
+///
+/// The engine scores with `max_length` 512 (F4), and DT-1 sized the pod's
+/// memory at it. A model may state more (`max_position_embeddings`): a
+/// ModernBERT checkpoint can carry thousands, and a pair of that length costs
+/// far past the measured peak. So the limit is the model's own or this,
+/// whichever is lower. It bounds a length, and names no model (ADR-1820).
+/// It is a contract bound tied to DT-1's memory sizing, not a knob: a value an
+/// operator could raise would raise the peak past the pod's limit, so it is
+/// not configuration under ADR-0569. Decided under ADR-1804 (K2).
+pub const MAX_PAIR_TOKENS: usize = 512;
+
 /// A loaded model: its description, its tokenizer and its scorer.
 #[derive(Debug)]
 pub struct Model {
     info: ModelInfo,
     tokenizer: tokenizers::Tokenizer,
     scorer: Scorer,
+    max_tokens: usize,
+    pad_id: u32,
 }
 
 impl Model {
@@ -63,6 +77,19 @@ impl Model {
 
     pub fn scorer(&self) -> &Scorer {
         &self.scorer
+    }
+
+    /// The most tokens of one (query, document) pair, special tokens
+    /// included: the model's `max_position_embeddings`, at most
+    /// [`MAX_PAIR_TOKENS`].
+    pub fn max_tokens(&self) -> usize {
+        self.max_tokens
+    }
+
+    /// The token id a sub-batch is padded with: `config.json`'s
+    /// `pad_token_id`. Padding is masked, so it only fills the shape.
+    pub fn pad_id(&self) -> u32 {
+        self.pad_id
     }
 }
 
@@ -80,11 +107,14 @@ pub enum LoadError {
     #[error(
         "the model in {} has manifest digest {actual}, but {MODEL_SHA256} states {stated}. \
          Refusing to serve a model other than the one the chart names in `model.digest` \
-         (ADR-1658, ADR-1820)",
+         (ADR-1658, ADR-1820). The digest is over the files the {MODEL_FAMILY}={family} \
+         loader reads, so if the family is wrong, the manifest differs too: check \
+         `model.family` as well as `model.digest`",
         dir.display()
     )]
     Digest {
         dir: PathBuf,
+        family: Family,
         stated: String,
         actual: String,
     },
@@ -110,6 +140,7 @@ pub fn load(settings: &Settings) -> Result<Model, LoadError> {
     if actual != settings.sha256 {
         return Err(LoadError::Digest {
             dir: settings.dir.clone(),
+            family: settings.family,
             stated: settings.sha256.clone(),
             actual,
         });
@@ -125,13 +156,24 @@ pub fn load(settings: &Settings) -> Result<Model, LoadError> {
         });
     }
 
-    let tokenizer =
-        tokenizers::Tokenizer::from_bytes(files.get("tokenizer.json")).map_err(|e| {
-            LoadError::Invalid {
-                path: files.path("tokenizer.json"),
-                reason: e.to_string(),
-            }
-        })?;
+    let whole = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| LoadError::Invalid {
+                path: files.path("config.json"),
+                reason: format!("it states no whole-number {key}"),
+            })
+    };
+    let positions = whole("max_position_embeddings")?;
+    let max_tokens = usize::try_from(positions)
+        .unwrap_or(usize::MAX)
+        .min(MAX_PAIR_TOKENS);
+    let pad_id = u32::try_from(whole("pad_token_id")?).map_err(|_| LoadError::Invalid {
+        path: files.path("config.json"),
+        reason: "its pad_token_id is not a token id".to_string(),
+    })?;
+    let tokenizer = tokenizer(&files, max_tokens)?;
     let scorer = adapter::load(settings.family, &mut files, config)?;
 
     Ok(Model {
@@ -143,5 +185,31 @@ pub fn load(settings: &Settings) -> Result<Model, LoadError> {
         },
         tokenizer,
         scorer,
+        max_tokens,
+        pad_id,
     })
+}
+
+/// The model's tokenizer, set to cut a pair longest-first at `max_tokens`
+/// and to pad nothing (`infer` pads each sub-batch). Whatever truncation or
+/// padding `tokenizer.json` states is replaced, so the limit is the one
+/// [`Model::max_tokens`] reports.
+fn tokenizer(files: &ModelFiles, max_tokens: usize) -> Result<tokenizers::Tokenizer, LoadError> {
+    use tokenizers::{TruncationDirection, TruncationParams, TruncationStrategy};
+    let invalid = |reason: String| LoadError::Invalid {
+        path: files.path("tokenizer.json"),
+        reason,
+    };
+    let mut tokenizer = tokenizers::Tokenizer::from_bytes(files.get("tokenizer.json"))
+        .map_err(|e| invalid(e.to_string()))?;
+    tokenizer
+        .with_truncation(Some(TruncationParams {
+            direction: TruncationDirection::Right,
+            max_length: max_tokens,
+            strategy: TruncationStrategy::LongestFirst,
+            stride: 0,
+        }))
+        .map_err(|e| invalid(format!("truncation at {max_tokens} tokens is refused: {e}")))?;
+    tokenizer.with_padding(None);
+    Ok(tokenizer)
 }

@@ -30,6 +30,8 @@
 // Each test target compiles its own copy of this module and uses a subset of it.
 #![allow(dead_code)]
 
+pub mod tiny;
+
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};

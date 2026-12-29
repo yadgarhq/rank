@@ -484,3 +484,117 @@ fn a_modernbert_model_with_no_head_modules_is_refused() {
         .to_string();
     assert!(error.contains("1_Pooling/config.json"), "{error}");
 }
+
+/// AN EMPTY MODEL DIRECTORY REFUSES THE BOOT, naming the first manifest file
+/// it lacks by path (K2; O-R10, #1369 variant A2: an image volume over a
+/// non-image artifact mounts EMPTY, with no error, so this is the refusal a
+/// silent empty mount gets).
+#[test]
+fn an_empty_model_directory_is_refused_naming_the_first_missing_file() {
+    for (var, family, files) in models() {
+        let scratch = Scratch::copy_of(&test_model_dir(var), &[]);
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let error = model::load(&settings(&scratch.0, family, &"0".repeat(64)))
+            .expect_err("an empty directory must refuse the boot")
+            .to_string();
+        let first = scratch.path(files[0]).display().to_string();
+        assert!(error.contains(&first), "{family}: names {first}: {error}");
+    }
+}
+
+/// #1386 item 1: each of the three ModernBERT head shape checks refuses a
+/// tampered config, naming the file and the key. Each copy is loaded under its
+/// own recomputed digest, so the refusal is the shape check's.
+#[test]
+fn a_modernbert_head_whose_widths_disagree_is_refused_naming_the_key() {
+    for (file, key, value) in [
+        ("2_Dense/config.json", "in_features", 31),
+        ("3_LayerNorm/config.json", "dimension", 31),
+        ("1_Pooling/config.json", "word_embedding_dimension", 31),
+    ] {
+        let scratch = Scratch::copy_of(&test_model_dir(MODERNBERT), &MODERNBERT_FILES);
+        scratch.edit_json(file, |c| {
+            c.insert(key.into(), value.into());
+        });
+        let error = load_as(&scratch.0, Family::ModernBert)
+            .expect_err("a head whose widths disagree must refuse the boot")
+            .to_string();
+        assert!(error.contains(file), "{file}: {error}");
+        assert!(error.contains(key), "{file} names {key}: {error}");
+    }
+}
+
+/// #1386 item 2: the digest is checked before the family, so a deployment
+/// that names the wrong family gets the DIGEST refusal. It says that a wrong
+/// family changes the manifest too, and names the family it was given.
+#[test]
+fn a_digest_refusal_hints_at_the_family() {
+    let dir = test_model_dir(MODERNBERT);
+    // What a wrong-family deployment states: the real model's digest, which is
+    // over the ModernBERT file list, not the BERT one.
+    let stated = manifest_digest(&dir, &MODERNBERT_FILES);
+    let error = model::load(&settings(&dir, Family::Bert, &stated))
+        .expect_err("the BERT file list has another digest")
+        .to_string();
+    assert!(error.contains("RANK_MODEL_FAMILY=bert"), "{error}");
+    assert!(error.contains("family"), "{error}");
+}
+
+/// The sequence limit is read from the model, and a config that states none
+/// refuses the boot naming the key.
+#[test]
+fn a_config_with_no_position_limit_is_refused_naming_it() {
+    for (var, family, files) in models() {
+        let scratch = Scratch::copy_of(&test_model_dir(var), files);
+        scratch.edit_json("config.json", |c| {
+            c.remove("max_position_embeddings");
+        });
+        let error = load_as(&scratch.0, family)
+            .expect_err("no position limit must refuse the boot")
+            .to_string();
+        assert!(
+            error.contains("max_position_embeddings"),
+            "{family}: {error}"
+        );
+    }
+}
+
+/// The pad id is read from the model, and a config that states none
+/// refuses the boot naming the key.
+#[test]
+fn a_config_with_no_pad_token_id_is_refused_naming_it() {
+    for (var, family, files) in models() {
+        let scratch = Scratch::copy_of(&test_model_dir(var), files);
+        scratch.edit_json("config.json", |c| {
+            c.remove("pad_token_id");
+        });
+        let error = load_as(&scratch.0, family)
+            .expect_err("no pad id must refuse the boot")
+            .to_string();
+        assert!(error.contains("pad_token_id"), "{family}: {error}");
+    }
+}
+
+/// The sequence limit is the model's own when it is under 512, and 512 over
+/// it (the engine's `max_length`, F4; DT-1 sized the pod at it).
+#[test]
+fn the_sequence_limit_is_the_models_capped_at_512() {
+    for (var, family, _) in models() {
+        let model = load_as(&test_model_dir(var), family).unwrap();
+        assert_eq!(
+            model.max_tokens(),
+            512,
+            "{family}: the tiny config states 512"
+        );
+    }
+    // ModernBERT only: its positions are rotary, so the config's limit is not
+    // also the shape of a weight (BERT's position table is 512 rows).
+    for (stated, limit) in [(128, 128), (7999, 512)] {
+        let scratch = Scratch::copy_of(&test_model_dir(MODERNBERT), &MODERNBERT_FILES);
+        scratch.edit_json("config.json", |c| {
+            c.insert("max_position_embeddings".into(), stated.into());
+        });
+        let model = load_as(&scratch.0, Family::ModernBert).unwrap();
+        assert_eq!(model.max_tokens(), limit, "{stated}");
+    }
+}

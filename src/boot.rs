@@ -16,10 +16,12 @@
 //! in, including the order in which a misconfigured deployment is refused.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
-use yadgar_rank::model::Model;
+use yadgar_rank::model::{Model, Settings};
+use yadgar_rank::pool::Pool;
 use yadgar_rank::rotate::{self, Inputs, Schedule};
 use yadgar_rank::serve::{ClientAuth, ServerTls};
 
@@ -61,6 +63,7 @@ pub async fn serve_until_drained(
     mut server: Server,
     tls: Option<ServerTls>,
     model: Model,
+    settings: &Settings,
     watch_inputs: Inputs,
     schedule: Schedule,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -110,10 +113,11 @@ pub async fn serve_until_drained(
     // and a budget's clock must start when shutdown is REQUESTED. A `timeout`
     // around the serving future itself would bound the server's whole life
     // instead, and end the process one budget after boot, on every boot.
-    // `RankService`, from the one function `tests/boot.rs` serves too. The
-    // model is held for the life of the server and dropped after the drain
-    // (K2 hands it to the service for inference).
-    let routes = yadgar_rank::service::routes(model.info().clone());
+    // `RankService`, from the one function the tests serve too. The model and
+    // the pool are held by the service for the life of the server (K2).
+    let pool = Pool::new(settings.threads, settings.concurrency)?;
+    let rank = yadgar_rank::service::Rank::new(Arc::new(model), pool, settings.batch_size);
+    let routes = yadgar_rank::service::routes(rank);
 
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(server.add_routes(routes).serve_with_shutdown(addr, async {
@@ -147,6 +151,5 @@ pub async fn serve_until_drained(
         ),
     }
 
-    drop(model);
     Ok(())
 }

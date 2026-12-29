@@ -22,7 +22,7 @@
 # provider candidates to be reranked (ADR-1653). No other module calls rank.
 #
 # THIS IS ONE OF SIX COPIES OF ONE TEMPLATE. The canonical copy is held in
-# `yadgarhq/iam`; `iam-db`, `rank`, `rank-db`, `project` and `project-db` each
+# `yadgarhq/iam`; `iam-db`, `task`, `task-db`, `project` and `project-db` each
 # carry their own, differing only in the port and the default client list;
 # the comments here are the shared reasoning and are not re-derived per chart.
 #
