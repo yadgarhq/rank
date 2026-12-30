@@ -58,13 +58,13 @@ inferenceBatchSize: 8
 # ranges are the cache library's consumer contract (plans/the-cache-library.md,
 # "Configuration").
 cache:
-  # OFF UNTIL PLATFORM ADMITS `rank` TO VALKEY. The library's consumer contract
-  # ships `true`; this chart ships `false` because the estate Valkey is TLS-only
-  # with client auth required, and platform mints no `rank-client-tls` leaf and
-  # has no `rank` line in `valkey-ingress` yet. An enabled cache with neither
-  # would only fault (and compute) on every call. Off, `rank` reads no Valkey
-  # variable and never dials. Flip it with the platform prerequisite.
-  enabled: false
+  # ON (CP3): the cache plan's consumer contract default. Platform now mints
+  # `rank-client-tls` and admits `app: rank` in `valkey-ingress` (platform
+  # 108e9b8), so the pod can reach the estate Valkey, which is TLS-only with
+  # client auth required. The parent chart states `valkey.tls.enabled: true`
+  # (it has no default here, ADR-0845). Off, `rank` reads no Valkey variable
+  # and never dials.
+  enabled: true
   # SECONDS AN ENTRY LIVES: R0's proposal for the `rank` cache, 3,600 s
   # (docs measurements/recall-r0-inference-2026-12-28.md, criterion 10: 93% of
   # the (query, passage) repeats that 24 h would keep come within an hour).
