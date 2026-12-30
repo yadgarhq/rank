@@ -5,8 +5,9 @@
   measurements/recall-r0-inference-2026-12-28.md, criterion 10).
 - The four `RANK_CACHE_*` variables render from the values that name them,
   whether the cache is on or not.
-- The Valkey hop's variables and volumes render only while the cache is on,
-  and `valkey.tls.enabled` has no default then (ADR-0845).
+- `cache.enabled` ships true (CP3). The Valkey hop's variables and volumes
+  render only while the cache is on, and `valkey.tls.enabled` has no default
+  then (ADR-0845); `chart/ci/values.yaml` states it for the offline gates.
 
 Every render goes through `chart/ci/values.yaml` first, then a case file with
 DISTINCT values, so a template that read the wrong key renders the wrong value.
@@ -92,15 +93,32 @@ def test_the_ttl_cannot_be_dropped_or_made_a_string(tmp_path):
         assert "ttlSeconds" in result.stderr, result.stderr
 
 
-def test_the_default_render_is_a_disabled_cache_with_no_hop(tmp_path):
+def test_the_default_render_is_an_enabled_cache_over_tls(tmp_path):
+    """CP3 (platform 108e9b8 minted `rank-client-tls` and the `valkey-ingress`
+    line): the chart ships `cache.enabled: true`, the cache plan's consumer
+    contract default, so a bare render dials the cache over TLS with the ci
+    override's `valkey.tls.enabled: true`."""
+    values = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert values["cache"]["enabled"] is True
     spec = pod(tmp_path, {})
     variables = env(spec)
     assert {k: v for k, v in variables.items() if k.startswith("RANK_CACHE_")} == {
-        "RANK_CACHE_ENABLED": "0",
+        "RANK_CACHE_ENABLED": "1",
         "RANK_CACHE_TTL_SECONDS": "3600",
         "RANK_CACHE_MAX_ENTRY_BYTES": "256",
         "RANK_CACHE_TIMEOUT_MS": "25",
     }
+    assert variables["VALKEY_TLS_ENABLED"] == "1"
+    volumes = {v["name"]: v["secret"] for v in spec["volumes"] if v["name"].startswith("valkey")}
+    assert volumes["valkey-ca"]["secretName"] == "valkey-tls"
+    assert volumes["valkey-ca"]["items"] == [{"key": "ca.crt", "path": "ca.pem"}]
+    assert volumes["valkey-client"]["secretName"] == "rank-client-tls"
+
+
+def test_a_disabled_cache_renders_no_hop(tmp_path):
+    spec = pod(tmp_path, {"cache": {"enabled": False}})
+    variables = env(spec)
+    assert variables["RANK_CACHE_ENABLED"] == "0"
     assert not [k for k in variables if "VALKEY" in k], variables
     assert not [v["name"] for v in spec["volumes"] if v["name"].startswith("valkey")]
 
@@ -169,7 +187,17 @@ def test_an_enabled_cache_in_cleartext_renders_no_tls_material(tmp_path):
 
 
 def test_an_enabled_cache_refuses_a_missing_tls_switch_by_name(tmp_path):
-    for tls in ({}, {"enabled": "true"}, {"enabled": None}):
+    """`valkey.tls.enabled` has no default (ADR-0845): `chart/ci/values.yaml`
+    states it for the offline gates, so this render drops it from that file."""
+    ci = yaml.safe_load(CI_VALUES.read_text())
+    assert ci["valkey"]["tls"]["enabled"] is True
+    del ci["valkey"]
+    bare = tmp_path / "ci-without-valkey.yaml"
+    bare.write_text(yaml.safe_dump(ci))
+    result = helm("template", "x", str(CHART), "-f", str(bare))
+    assert result.returncode != 0, "an enabled cache rendered with no valkey.tls.enabled"
+    assert "valkey.tls.enabled" in result.stderr, result.stderr
+    for tls in ({"enabled": "true"}, {"enabled": None}):
         result = template(tmp_path, {"cache": CACHE, "valkey": {"tls": tls}})
         assert result.returncode != 0, f"valkey.tls={tls!r} rendered"
         assert "valkey.tls.enabled" in result.stderr, result.stderr

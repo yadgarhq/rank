@@ -32,9 +32,16 @@
 # model and sizes the pod for it. The values here are PLACEHOLDERS of the right
 # shape, never a real model: an artifact reference no registry serves and a
 # digest of zeros. The memory request and limit are DT-1's (512 Mi, 1 Gi; P10).
+# valkey.tls.enabled (CP3, ADR-0845): required with no default while
+# `cache.enabled` is true, which `values.yaml` now ships. `true` is the estate
+# Valkey's posture (TLS-only, client auth required) and mounts the CA and the
+# `rank-client-tls` leaf `values.yaml` already names.
 tls:
   enabled: true
   clientAuth: "off"
+valkey:
+  tls:
+    enabled: true
 resources:
   requests:
     cpu: 500m

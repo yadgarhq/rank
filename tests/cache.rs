@@ -402,7 +402,7 @@ async fn an_entry_key_is_a_hash_only_and_its_ttl_is_the_chart_value() {
     );
 }
 
-/// A disabled cache (the chart's default) dials nothing: the listener its
+/// A disabled cache dials nothing: the listener its
 /// address names accepts no connection, and every pair is computed.
 #[tokio::test]
 async fn a_disabled_cache_dials_nothing_and_computes() {
