@@ -36,13 +36,13 @@ tonic = { version = "0.14", default-features = false, features = [
 # `ServerTls` now — the one implementation of server TLS and client-certificate
 # verification six servers adopt — so this repository's own copy is deleted.
 # Same tonic major and the same `tls-ring` provider this manifest names above.
-yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.3", features = [
+yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.4", features = [
   "serve-tls",
 ] }
 # The shared instrumentation seam (D67). Pinned by release tag, like every other
 # in-org crate — a branch is a moving target, a published tag is not, and
 # Cargo.lock records the revision each tag resolved to.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.2", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.4", features = ["grpc"] }
 # THE D17 COMPUTE CACHE (K3, ADR-1661) IS THE D19 LIBRARY'S. It owns the Valkey
 # hop (TLS, client leaf, password), the key builder, the TTL, the bounds and the
 # fault rule; this crate holds no Valkey client code (`src/cache.rs` only names
