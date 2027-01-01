@@ -183,7 +183,7 @@ REQUIRED_BOUNDED_INTEGER = {
     "inferenceConcurrency": (1, 1024),
     "inferenceBatchSize": (1, 200),
     "server.limits.maxConcurrentStreams": (1, 10000),
-    "server.limits.keepaliveIntervalSeconds": (1, 3600),
+    "server.limits.keepaliveIntervalSeconds": (2, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
     "server.limits.maxHeaderListBytes": (1024, 1048576),
     "server.limits.maxConnectionAgeSeconds": (1, 86400),
