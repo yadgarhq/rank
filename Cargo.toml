@@ -42,7 +42,7 @@ yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v
 # The shared instrumentation seam (D67). Pinned by release tag, like every other
 # in-org crate — a branch is a moving target, a published tag is not, and
 # Cargo.lock records the revision each tag resolved to.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.6", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.7", features = ["grpc"] }
 # THE D17 COMPUTE CACHE (K3, ADR-1661) IS THE D19 LIBRARY'S. It owns the Valkey
 # hop (TLS, client leaf, password), the key builder, the TTL, the bounds and the
 # fault rule; this crate holds no Valkey client code (`src/cache.rs` only names
