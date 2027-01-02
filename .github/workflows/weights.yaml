@@ -1,0 +1,162 @@
+name: weights
+
+# The real-weights OCI artifact (recall plan P13, ADR-1820, O-R10 (c')). The
+# chart mounts the model as a read-only `image` volume from `model.artifact`,
+# `<repository>@sha256:<content digest>`, and the binary recomputes
+# `model.digest` at boot. This workflow is what puts that artifact in the
+# registry.
+#
+# `.github/weights/publish.py` does the work, stdlib only: it fetches every file
+# `.github/weights/manifest` names at the pinned revision, checks each SHA-256
+# and the manifest digest, and lays the files out as a FROM-scratch OCI image:
+# a standard image config with `rootfs.diff_ids` and ONE UNCOMPRESSED tar layer.
+# yaadgaar #1369 measured that shape mounting on kind-yadgar; a custom config
+# does not pull, and the ORAS default shape mounts EMPTY with no error. So the
+# layout is pushed as it is (`skopeo copy --preserve-digests`, which refuses
+# rather than recompresses), and then read back by digest, ANONYMOUSLY, as a
+# node pulls it, and checked file by file.
+#
+# A pull request runs the whole path against a throwaway registry service with
+# no credential. A push to main that changes the manifest, or a manual run,
+# publishes to ghcr.io and signs the digest (keyless, D61, as ci-release does).
+# The tiny CI test models are NOT here: they are generated in the `ci` test job
+# (ADR-1923).
+on:
+  pull_request:
+    paths:
+      - .github/weights/**
+      - .github/workflows/weights.yaml
+  push:
+    branches: [main]
+    paths:
+      - .github/weights/**
+      - .github/workflows/weights.yaml
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  # THE PULL REQUEST PATH: the same build, push and read-back, into a registry
+  # that lives for this job only. No credential and no write permission, so an
+  # unreviewed branch can publish nothing.
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    services:
+      registry:
+        # registry:2, the digest yaadgaar #1369 measured with.
+        image: docker.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build the artifact
+        id: build
+        run: |
+          set -euo pipefail
+          digest=$(python3 -I .github/weights/publish.py build .github/weights/manifest "$RUNNER_TEMP/layout")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Built content digest \`$digest\`." >> "$GITHUB_STEP_SUMMARY"
+      - name: push it to the throwaway registry
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          repo=$(awk '$1 == "repository" { print $2 }' .github/weights/manifest)
+          tag=$(awk '$1 == "model" { print substr($3, 1, 12) }' .github/weights/manifest)
+          skopeo copy --preserve-digests --dest-tls-verify=false \
+            "oci:$RUNNER_TEMP/layout:$tag" "docker://localhost:5000/${repo#*/}:$tag"
+      - name: read it back by digest and check every file
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/weights/publish.py verify .github/weights/manifest "$DIGEST" http://localhost:5000
+
+  # THE PUBLISH PATH: main (a merged manifest change) or a manual run.
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing with the workflow's own OIDC identity (D61).
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build the artifact
+        id: build
+        run: |
+          set -euo pipefail
+          digest=$(python3 -I .github/weights/publish.py build .github/weights/manifest "$RUNNER_TEMP/layout")
+          repo=$(awk '$1 == "repository" { print $2 }' .github/weights/manifest)
+          tag=$(awk '$1 == "model" { print substr($3, 1, 12) }' .github/weights/manifest)
+          {
+            echo "digest=$digest"
+            echo "repo=$repo"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+      - name: push it to ghcr.io
+        env:
+          REPO: ${{ steps.build.outputs.repo }}
+          TAG: ${{ steps.build.outputs.tag }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | skopeo login --username "$ACTOR" --password-stdin ghcr.io
+          skopeo copy --preserve-digests "oci:$RUNNER_TEMP/layout:$TAG" "docker://$REPO:$TAG"
+          skopeo logout ghcr.io
+      # ANONYMOUS, so a private package fails here rather than on a node. The
+      # read sends no credential at all (publish.py answers the bearer challenge
+      # without one). A private package is a one-time manual visibility change
+      # on the package's settings page; no API sets it.
+      - name: read it back by digest, anonymously, and check every file
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/weights/publish.py verify .github/weights/manifest "$DIGEST"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: sign
+        env:
+          IMAGE: ${{ steps.build.outputs.repo }}@${{ steps.build.outputs.digest }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | cosign login ghcr.io --username "$ACTOR" --password-stdin
+          # Rekor can accept an entry and lose the response (ci-release.yaml):
+          # each attempt is a new ephemeral key and entry. Three, then fail.
+          for attempt in 1 2 3; do
+            if cosign sign --yes "$IMAGE"; then
+              exit 0
+            fi
+            echo "::warning::cosign sign failed (attempt ${attempt} of 3)"
+            sleep $((attempt * 10))
+          done
+          echo "::error::cosign sign failed after 3 attempts"
+          exit 1
+      - name: the values for the chart
+        env:
+          REPO: ${{ steps.build.outputs.repo }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          model=$(awk '$1 == "model" { print $2 " " $3 " " $4 " " $5 }' .github/weights/manifest)
+          read -r id revision family digest <<< "$model"
+          {
+            echo "## Published and signed"
+            echo ""
+            echo "- \`model.id\`: \`$id\`"
+            echo "- \`model.family\`: \`$family\`"
+            echo "- \`model.revision\`: \`$revision\`"
+            echo "- \`model.digest\`: \`$digest\`"
+            echo "- \`model.artifact\`: \`$REPO@$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"

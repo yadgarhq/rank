@@ -1,0 +1,29 @@
+# The real weights rank serves (recall P13, ADR-1820, O-R10 (c')).
+#
+# The `weights` workflow reads this file. `publish.py build` fetches every
+# `file` from huggingface.co at the `model` line's revision, checks each against
+# its SHA-256, checks the manifest digest (the last field of the `model` line:
+# the chart's `model.digest`, which the binary recomputes at boot), and lays the
+# files out as a FROM-scratch OCI image with one uncompressed tar layer, tagged
+# with the first 12 hex digits of the revision. A push to main publishes it to
+# `repository`; the chart's `model.artifact` is `<repository>@<content digest>`
+# from that run's summary.
+#
+# The files are exactly those the modernbert loader reads (src/model/files.rs
+# MODERNBERT_FILES); `scripts/tests/test_weights.py` holds the two lists equal.
+# The model is the parent chart's reranker, ADR-1656. Apache-2.0 (model card);
+# its MS MARCO training data is accepted for non-commercial use, ADR-1902.
+
+model cross-encoder/ettin-reranker-32m-v1 b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd modernbert 85850ce42f085ab3d5988047b0665e683c7ab54fa1e333f66854b5f24762b9f9
+repository ghcr.io/yadgarhq/models/cross-encoder/ettin-reranker-32m-v1
+
+file 1_Pooling/config.json 1abc669193fef51cb822e0449ab0094bc3d2dec748248ab9be3337c05b63129a
+file 2_Dense/config.json 7b05383c156a6eab3ed8f979fb7377d927f7b74eccb704116cffca12beb781a4
+file 2_Dense/model.safetensors ae4d8431b8ed8afeda16dd51608c4cb7e0f810724a91423dbbb867c047285000
+file 3_LayerNorm/config.json 34c215bb2c779a0f7ee1a80c3b435c4f063e7176a8986c89a6c61c08fcf20692
+file 3_LayerNorm/model.safetensors 3e8b5ae0d2716b538d0cdd8664bef438f20a09a1b79654fc09f19560197d3274
+file 4_Dense/config.json 7336df458b11aaeacc6fe0f6eb22273233a77a9ff2c448c11ee04cf20b46086f
+file 4_Dense/model.safetensors 03aa39279659756a52fb02cd569b97f2d1fb0d8036ab74d45c4736f358389e01
+file config.json a851a8c90dda8258ab60841d26cd68b69ce2e7950cf26cf7e61c8d30f9487cb9
+file model.safetensors 1fb540f3ad6cd4d4e4c5cfe3be48586f1fd50ae80578f2d430d1b74f5d52d95e
+file tokenizer.json 28c5e078e4c52aa37cf0e6de1a212878f3dbd58dd1c70466298efe0b6b86db35
