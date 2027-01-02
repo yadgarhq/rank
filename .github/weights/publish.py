@@ -252,6 +252,17 @@ def _get(base, name, kind, digest, token, accept):
         return response.read()
 
 
+def _refusal(kind, digest, error):
+    """A registry refusal, naming the likely cause of the common ones."""
+    if error.code in (401, 403, 404):
+        return Refused(
+            f"{kind} {digest}: HTTP {error.code} to an anonymous pull. The package is "
+            "private or absent: a node cannot pull it. Set the package public on its "
+            "settings page (no API sets it), then run this workflow again."
+        )
+    return Refused(f"{kind} {digest}: HTTP {error.code}")
+
+
 def pull(base, name, kind, digest, state, accept="*/*"):
     """GET one object by digest, answering a bearer challenge ANONYMOUSLY (no
     credential is ever sent) and checking the bytes against the digest."""
@@ -260,12 +271,15 @@ def pull(base, name, kind, digest, state, accept="*/*"):
     except urllib.error.HTTPError as e:
         header = e.headers.get("WWW-Authenticate", "")
         if e.code != 401 or not header.lower().startswith("bearer "):
-            raise Refused(f"{kind} {digest}: HTTP {e.code}") from e
+            raise _refusal(kind, digest, e) from e
         params = _challenge(header)
         query = urllib.parse.urlencode({k: v for k, v in params.items() if k != "realm"})
-        answer = json.loads(fetch(f"{params['realm']}?{query}"))
-        state["token"] = answer.get("token") or answer.get("access_token")
-        data = _get(base, name, kind, digest, state["token"], accept)
+        try:
+            answer = json.loads(fetch(f"{params['realm']}?{query}"))
+            state["token"] = answer.get("token") or answer.get("access_token")
+            data = _get(base, name, kind, digest, state["token"], accept)
+        except urllib.error.HTTPError as again:
+            raise _refusal(kind, digest, again) from again
     actual = "sha256:" + hashlib.sha256(data).hexdigest()
     if actual != digest:
         raise Refused(f"{kind} {digest}: the bytes served hash to {actual}")
@@ -298,10 +312,10 @@ def verify(model, digest, registry=None, rules=RULES):
     missing = sorted(set(model.files) - set(found))
     if missing:
         raise Refused(f"{', '.join(missing)}: not in the layer")
-    check_files(Model(**{**model.__dict__, "files": found}), found, rules)
-    for path, expected in model.files.items():
+    for path, expected in sorted(model.files.items()):
         if found[path] != expected:
             raise Refused(f"{path}: sha256 {found[path]} in the layer, pinned {expected}")
+    check_files(Model(**{**model.__dict__, "files": found}), found, rules)
     return {"digest": manifest_digest(found), "files": found}
 
 

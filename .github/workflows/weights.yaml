@@ -62,8 +62,6 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Built content digest \`$digest\`." >> "$GITHUB_STEP_SUMMARY"
       - name: push it to the throwaway registry
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
           repo=$(awk '$1 == "repository" { print $2 }' .github/weights/manifest)
@@ -77,10 +75,17 @@ jobs:
           set -euo pipefail
           python3 -I .github/weights/publish.py verify .github/weights/manifest "$DIGEST" http://localhost:5000
 
-  # THE PUBLISH PATH: main (a merged manifest change) or a manual run.
+  # THE PUBLISH PATH: main (a merged manifest change) or a manual run on main.
+  #
+  # FROM MAIN ONLY: a manual run from another branch would publish and sign
+  # unreviewed content under that branch's identity, so the job is skipped.
+  # One publish at a time; a second waits rather than races the first.
   publish:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    concurrency:
+      group: weights-publish
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write

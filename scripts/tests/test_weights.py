@@ -147,6 +147,9 @@ SOURCE = {
 }
 
 
+FILE_NAMES = sorted(SOURCE)
+
+
 def manifest_text(files, family="bert", digest=None):
     digest = digest or publish.manifest_digest({p: sha(b) for p, b in files.items()})
     lines = [
@@ -345,12 +348,32 @@ def stale_diff_id(manifest, out):
     manifest["config"].update(digest=put_blob(out, data), size=len(data))
 
 
+def tampered_file(manifest, out):
+    """Every name present, one file's bytes changed: only the per-file digest
+    check can see it (the names and the manifest shape are all valid)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:", format=tarfile.USTAR_FORMAT) as tar:
+        for name in FILE_NAMES:
+            data = b'{"changed": true}\n' if name == "config.json" else SOURCE[name]
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    layer = buf.getvalue()
+    digest = put_blob(out, layer)
+    manifest["layers"][0].update(digest=digest, size=len(layer))
+    config = {"architecture": "amd64", "os": "linux"}
+    config["rootfs"] = {"type": "layers", "diff_ids": [digest]}
+    data = json.dumps(config).encode()
+    manifest["config"].update(digest=put_blob(out, data), size=len(data))
+
+
 @pytest.mark.parametrize(
     ("change", "match"),
     [
         (custom_layer_type, "vnd.yadgarhq.model.file.v1"),
         (missing_file, "tokenizer.json"),
         (stale_diff_id, "diff_ids"),
+        (tampered_file, "config.json"),
     ],
 )
 def test_verify_refuses_an_artifact_that_would_not_mount_whole(built, change, match):
@@ -374,3 +397,41 @@ def test_verify_refuses_a_manifest_whose_bytes_are_not_the_digest(built):
             publish.verify(model, fake, registry=reg.base)
     finally:
         reg.close()
+
+
+def test_verify_names_a_private_or_absent_package(built):
+    model, out, digest = built
+    reg = Registry(out, challenge=True)
+    reg.get = lambda h: Registry.send(h, 403, b"")  # every request refused
+    try:
+        with pytest.raises(publish.Refused, match="private or absent"):
+            publish.verify(model, digest, registry=reg.base)
+    finally:
+        reg.close()
+
+
+def test_verify_names_a_package_refused_after_the_anonymous_token(built):
+    model, out, digest = built
+    reg = Registry(out, challenge=True)
+    original = reg.get
+
+    def get(h):
+        if h.headers.get("Authorization") == "Bearer anon":
+            return Registry.send(h, 403, b"")
+        return original(h)
+
+    reg.get = get
+    try:
+        with pytest.raises(publish.Refused, match="private or absent"):
+            publish.verify(model, digest, registry=reg.base)
+    finally:
+        reg.close()
+
+
+def test_the_publish_job_runs_only_from_main():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "weights.yaml").read_text())
+    publish_job = workflow["jobs"]["publish"]
+    assert "github.ref == 'refs/heads/main'" in publish_job["if"]
+    assert "packages" not in workflow["jobs"]["check"]["permissions"]
