@@ -1451,6 +1451,16 @@ dependencies = [
 
 [[package]]
 name = "metrics"
+version = "0.24.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
+name = "metrics"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
@@ -1472,7 +1482,7 @@ dependencies = [
  "hyper-util",
  "indexmap",
  "ipnet",
- "metrics",
+ "metrics 0.25.1",
  "metrics-util",
  "quanta",
  "thiserror 2.0.21",
@@ -1491,7 +1501,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "loom",
- "metrics",
+ "metrics 0.25.1",
  "ordered-float",
  "quanta",
  "radix_trie",
@@ -3294,10 +3304,10 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 [[package]]
 name = "yadgar-cache"
 version = "0.0.0"
-source = "git+https://github.com/yadgarhq/cache.git?tag=v0.1.6#2f86a28e4ce1c39dd1d1d96b0938daf798fd4e34"
+source = "git+https://github.com/yadgarhq/cache.git?tag=v0.0.5#a49cbb54119db0f74b51971a70788d3aa61c3bd0"
 dependencies = [
- "getrandom 0.4.3",
- "metrics",
+ "getrandom 0.3.4",
+ "metrics 0.24.6",
  "redis",
  "rustls",
  "rustls-pki-types",
@@ -3312,7 +3322,7 @@ name = "yadgar-lifecycle"
 version = "0.1.0"
 source = "git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.9#6bbb6ec8db00d91318a1619fb9b5af267ac0f7e1"
 dependencies = [
- "metrics",
+ "metrics 0.25.1",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -3333,7 +3343,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "http",
- "metrics",
+ "metrics 0.25.1",
  "metrics-util",
  "prost",
  "prost-types",
@@ -3362,7 +3372,7 @@ name = "yadgar-telemetry"
 version = "0.1.0"
 source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.7#ba3eda8e60cc7a7966a18254804ef8fc640b889e"
 dependencies = [
- "metrics",
+ "metrics 0.25.1",
  "metrics-exporter-prometheus",
  "prost",
  "prost-types",
